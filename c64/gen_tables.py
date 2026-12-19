@@ -26,12 +26,12 @@ half needs texel-row tables.
 
 Outputs (next to the first argument, tables.inc):
     tables.inc    small tables, included with the code
-    textures.inc  three textures and the all-$ff column ($8700)
+    textures.inc  three textures ($8800)
     high.inc      the flipped textures ($e000) and texel rows for row
                   pairs 32-46 ($f800); loaded at $a000 and copied up
     rowt_lo.inc   texel-row tables for row pairs 0-31 ($c000)
     rowt_47.inc   row pair 47 ($7f40)
-    sprites.inc   enemy sprite frames
+    sprites.inc   enemy sprite frames ($4400, copied to $8400)
 """
 import math
 import os
@@ -98,7 +98,7 @@ def door(x, y):
 
 
 TEXTURES = [("stone", stone), ("panel", panel), ("door", door)]
-TEX_BASE = 0x8700                                  # 2 KB each, then $ff column
+TEX_BASE = 0x8800                                  # 2 KB each
 
 
 def packed(tex, flip=False):
@@ -158,62 +158,96 @@ def rowt(r):
 
 
 # ------------------------------------------------------------------ sprites
-# Enemy sprite: a hovering drone, drawn at several heights. Objects are 0.4
-# tiles tall, so on screen they are 0.8 x the wall's half height; above 21
-# pixels the sprite is doubled with the VIC's expansion bits.
-OBJ_SCALE = 0.8
-FRAMES = [4, 6, 8, 10, 12, 14, 16, 18, 21]
+# Enemy: a cyborg, original placeholder art, drawn procedurally at seven
+# heights as multicolour sprites (12 pixels wide; 01 armour = $d025,
+# 10 accent = the sprite's own colour, which shows its state, 11 black =
+# $d026). A cyborg is two sprites stacked, so it can be up to 42 rows tall,
+# or 84 with the VIC's expansion. It stands on the floor: 0.75 of a wall.
+# Sprite slots: 0 blank, then per figure f: 1 + 2f top, 2 + 2f bottom.
+CYB_HEIGHT = 0.75
 
-
-def drone_pixel(u, v):
-    """u, v in -1..1. A body with an eye, side fins and an antenna."""
-    r2 = u * u + v * v
-    if r2 < 0.10 ** 2:
-        return 1                                   # pupil
-    if r2 < 0.30 ** 2:
-        return 0                                   # eye
-    if r2 < 0.62 ** 2:
-        return 1                                   # body
-    if abs(v) < 0.16 and 0.55 < abs(u) < 0.98:
-        return 1                                   # fins
-    if abs(u) < 0.10 and -1.0 < v < -0.55:
-        return 1                                   # antenna
+def shape(u, v):
+    au = abs(u)
+    if v < 0.15 and au < 0.32:                       # head
+        if 0.05 < v < 0.10:
+            return 2                                 # visor
+        return 1
+    if 0.15 <= v < 0.185 and au < 0.17:
+        return 3                                     # neck
+    if 0.185 <= v < 0.50 and au < 0.62 - (v - 0.185) * 0.55:   # torso
+        if v < 0.25 and au > 0.34:
+            return 2                                 # shoulder pads
+        if au < 0.17 and 0.27 < v < 0.35:
+            return 2                                 # power core
+        return 1
+    if 0.20 <= v < 0.50 and 0.66 < au < 1.0:         # arms, black elbows
+        return 3 if 0.33 < v < 0.36 else 1
+    if u > 0.66 and 0.50 <= v < 0.58:                # arm cannon
+        return 2
+    if u < -0.66 and 0.50 <= v < 0.55:
+        return 3                                     # hand
+    if 0.50 <= v < 0.56 and au < 0.50:
+        return 3                                     # belt
+    if 0.56 <= v < 0.95 and 0.17 < au < 0.50:        # legs
+        return 2 if 0.72 < v < 0.76 else 1           # knee lights
+    if 0.95 <= v <= 1.0 and 0.17 < au < 0.60:
+        return 3                                     # boots
     return 0
 
 
-def frame_width(h):
-    return min(24, round(h * 24 / 21))
+def figure(h, w):
+    return [[shape((x + 0.5) / w * 2 - 1, (y + 0.5) / h) for x in range(w)] for y in range(h)]
 
 
-sprite = []
-for h in FRAMES:
-    w = frame_width(h)
-    rows = []
-    for y in range(21):
+FIGS = [10, 14, 19, 24, 30, 36, 42]
+def width(h):
+    return max(3, min(12, round(h * 12 / 42)))
+
+
+
+def mc_rows(rows, w):
+    """Rows of pixel values -> 3 bytes each, figure centred in 12 pixels."""
+    out = []
+    x0 = (12 - w) // 2
+    for r in rows:
         bits = 0
-        for x in range(24):
-            on = 0
-            if x < w and y < h:
-                on = drone_pixel((x + 0.5) / w * 2 - 1, (y + 0.5) / h * 2 - 1)
-            bits = bits << 1 | on
-        rows += [bits >> 16, bits >> 8 & 255, bits & 255]
-    sprite += rows + [0]                           # 64-byte blocks
+        for x in range(12):
+            p = r[x - x0] if x0 <= x < x0 + w else 0
+            bits = bits << 2 | p
+        out += [bits >> 16, bits >> 8 & 255, bits & 255]
+    return out
+
+
+def sprite_frames():
+    blank = [0] * 64
+    data = blank[:]
+    for h in FIGS:
+        g = figure(h, width(h))
+        bottom = g[-21:]
+        top = g[:-21] if h > 21 else []
+        rows_t = [[0] * width(h)] * (21 - len(top)) + top
+        rows_b = [[0] * width(h)] * (21 - len(bottom)) + bottom
+        data += mc_rows(rows_t, width(h)) + [0]
+        data += mc_rows(rows_b, width(h)) + [0]
+    return data
 
 
 def pick(h2):
-    """Frame index, expansion, half width and half height on screen."""
-    h = OBJ_SCALE * 2 * h2
-    if h < 3.5:
-        return 0xFF, 0, 0, 0
-    if h <= 21.5:
-        f = min(range(len(FRAMES)), key=lambda i: abs(FRAMES[i] - h))
+    """Figure, expansion, half sprite width, half figure width for hits,
+    Y of the bottom sprite (its last row on the floor line) and of the top."""
+    fh = CYB_HEIGHT * 4 * h2                       # the wall is 4 * h2 pixels
+    if fh < 7:
+        return 0xFF, 0, 0, 0, 0, 0
+    if fh <= 42:
+        f = min(range(len(FIGS)), key=lambda i: abs(FIGS[i] - fh))
         e = 0
     else:
-        target = min(21, h / 2)
-        f = min(range(3, len(FRAMES)), key=lambda i: abs(FRAMES[i] - target))
+        f = min(range(len(FIGS)), key=lambda i: abs(FIGS[i] - min(42, fh / 2)))
         e = 1
     m = 2 if e else 1
-    return f, e, frame_width(FRAMES[f]) * m // 2, FRAMES[f] * m // 2
+    floor = 51 + 2 * HORIZON + 2 * min(h2, 56)     # raster of the floor line
+    by = floor - 21 * m
+    return f, e, 12 * m, width(FIGS[f]) * m + 2, by, by - 21 * m
 
 
 # ---------------------------------------------------------------- HUD font
@@ -273,15 +307,15 @@ def main():
     t += byte_lines("slot_lo", [(s * 32) & 255 for s in range(64)], "texture column offset")
     t += byte_lines("slot_hi", [(s * 32) >> 8 for s in range(64)])
     t += byte_lines("hud_font", hud_font(), "64 glyphs by screen code")
+    t += byte_lines("ff_column", [0xFF] * 32, "clears rows to ceiling/floor")
     picks = [pick(h) for h in range(MAXH2 + 1)]
-    for i, name in enumerate(("spr_frame", "spr_exp", "spr_hw", "spr_hh")):
+    for i, name in enumerate(("spr_frame", "spr_exp", "spr_hw", "spr_hit", "spr_by", "spr_ty")):
         t += byte_lines(name, [p[i] for p in picks], "by h2")
     open(out, "w").write("\n".join(t) + "\n")
 
     x = head[:]
     for name, fn in TEXTURES:
         x += byte_lines(f"tex_{name}", packed(fn), "64 packed columns x 32 rows")
-    x += byte_lines("ff_column", [0xFF] * 32, "clears rows to ceiling/floor")
     open(os.path.join(d, "textures.inc"), "w").write("\n".join(x) + "\n")
 
     for fname, rows in (("rowt_lo.inc", range(0, 32)), ("rowt_47.inc", range(47, 48))):
@@ -297,7 +331,7 @@ def main():
         h += byte_lines("", rowt(i), f"row pair {i}")
     open(os.path.join(d, "high.inc"), "w").write("\n".join(h) + "\n")
 
-    s = head + byte_lines("sprite_frames", sprite, f"{len(FRAMES)} frames, heights {FRAMES}")
+    s = head + byte_lines("sprite_frames", sprite_frames(), f"blank + {len(FIGS)} cyborgs x 2, heights {FIGS}")
     open(os.path.join(d, "sprites.inc"), "w").write("\n".join(s) + "\n")
 
 

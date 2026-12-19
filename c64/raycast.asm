@@ -13,9 +13,9 @@
 ;
 ; Memory (KERNAL and BASIC switched out):
 ;   $0801-$3fff  code and small tables
-;   $4000 screen A, $4400 sprites A, $4640 column code, $6000 bitmap A,
+;   $4000 screen A, $4400 sprites A, $4800 column code, $6000 bitmap A,
 ;   $7f40 texel rows for row pair 47
-;   $8000 screen B, $8400 sprites B, $8700 textures, $a000 bitmap B
+;   $8000 screen B, $8400 sprites B, $8800 textures, $a000 bitmap B
 ;   $c000 texel rows 0-31
 ;   $e000 flipped textures, $f800 texel rows 32-46 (loaded at $a000, moved)
 
@@ -28,8 +28,8 @@ BITMAP_B  = $a000
 SPRITES_A = $4400
 SPRITES_B = $8400
 SPR_PTR0  = (SPRITES_A & $3fff) / 64
-CODE_COLS = $4640
-TEXTURES  = $8700
+CODE_COLS = $4800
+TEXTURES  = $8800
 FLIPPED   = $e000            ; the same textures upside down
 FLIP_PAGES = (FLIPPED - TEXTURES) >> 8
 ROWT_LO   = $c000            ; row pairs 0-31, 128 bytes each
@@ -45,6 +45,9 @@ HORIZON   = 48               ; first row pair below the horizon
 HALF      = 48               ; row pairs above (and below) the horizon
 UNIT      = 22               ; bytes of column code per pair of row pairs
 MAXTICKS  = 6                ; game steps caught up per drawn frame, at most
+BAR_LINE  = 51 + 192         ; raster line where the status bar starts
+TOP_LINE  = 16               ; raster line where sprites come back on
+MAXVIS    = 4                ; cyborgs drawn at once: two sprites each
 
 TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
@@ -73,7 +76,7 @@ G_CLEAR   = 2
 
 START_HP  = 100
 START_AMMO = 30
-KILL_AMMO = 4                ; ammo picked up from each drone destroyed
+KILL_AMMO = 4                ; ammo picked up from each cyborg destroyed
 
 posx      = $10              ; 8.8 tiles
 posy      = $12
@@ -95,9 +98,12 @@ dstb      = $51
 seed      = $53              ; random numbers
 health    = $54
 ammo      = $55
-drones    = $56              ; enemies left
+cyborgs    = $56              ; enemies left
 gstate    = $57              ; G_PLAY, G_DEAD or G_CLEAR
 hud_dirty = $58
+cur_en    = $59              ; sprites shown this frame (off over the bar)
+irq_a2    = $5a
+irq_x2    = $5b
 cbase     = $23              ; column code for this buffer and screen half
 jv        = $25              ; entry into the column code
 pp        = $27              ; exit: where the rts goes
@@ -187,12 +193,10 @@ mv_dst  sta FLIPPED,x
         bne mv_src
 
         ldx #0               ; sprite frames into bank B too
--       lda SPRITES_A,x
-        sta SPRITES_B,x
-        lda SPRITES_A+$100,x
-        sta SPRITES_B+$100,x
-        lda SPRITES_A+$140,x
-        sta SPRITES_B+$140,x
+-       .for p := 0, p < $400, p += $100
+        lda SPRITES_A+p,x
+        sta SPRITES_B+p,x
+        .next
         inx
         bne -
 
@@ -260,7 +264,13 @@ new_game
         sta $d021
         sta $d015            ; sprites off until the first frame
         sta $d01b            ; sprites in front of the walls
-        sta $d01c            ; single-colour sprites
+        sta cur_en
+        lda #$ff             ; multicolour sprites: armour light grey,
+        sta $d01c            ; details black, accent per sprite
+        lda #15
+        sta $d025
+        lda #0
+        sta $d026
         lda #$3b             ; bitmap mode, screen on, raster bit 8 clear
         sta $d011
         lda #$18             ; multicolour
@@ -271,7 +281,7 @@ new_game
         and #$fc
         ora #2
         sta $dd00
-        lda #251             ; raster interrupt at the bottom of the screen
+        lda #BAR_LINE        ; raster interrupt where the status bar starts
         sta $d012
         lda #1
         sta $d01a
@@ -353,7 +363,7 @@ new_game
         lda #START_AMMO
         sta ammo
         lda #NOBJ
-        sta drones
+        sta cyborgs
         lda #G_PLAY
         sta gstate
         lda #1
@@ -442,12 +452,19 @@ send    lda posx
         rts
 
 ; --------------------------------------------------------------------------
-; Raster interrupt at line 251: count a tick, and if a frame is ready show
-; it and move the sprites at the same moment.
+; Raster interrupt where the status bar starts: hide the sprites under it,
+; count a tick, and if a frame is ready show it and move the sprites at the
+; same moment. A second one near the top turns the sprites back on.
 
 irq     sta irq_a
         stx irq_x
         sty irq_y
+        ldx #7               ; a sprite the VIC has started keeps going even
+        lda #SPR_PTR0        ; if disabled, so point them all at the blank
+-       sta SCREEN_A+$3f8,x  ; frame (pointers are read every line)
+        sta SCREEN_B+$3f8,x
+        dex
+        bpl -
         inc ticks
         lda flip_req
         beq irq_flash
@@ -458,8 +475,7 @@ irq     sta irq_a
         sta $dd00
         ldx #7
 -       lda sh_ptr,x
-        sta SCREEN_A+$3f8,x
-        sta SCREEN_B+$3f8,x
+        sta cur_ptr,x
         txa
         asl a
         tay
@@ -478,7 +494,7 @@ irq     sta irq_a
         lda sh_yexp
         sta $d017
         lda sh_en
-        sta $d015
+        sta cur_en
         lda back
         eor #1
         sta back
@@ -491,12 +507,40 @@ irq_flash
         bne +
         lda #0
         sta $d020
-+       lda #$ff
++       lda #<irq_top
+        sta $fffe
+        lda #>irq_top
+        sta $ffff
+        lda #TOP_LINE
+        sta $d012
+        lda #$ff
         sta $d019
         lda irq_a
         ldx irq_x
         ldy irq_y
 nmi     rti
+
+irq_top sta irq_a2
+        stx irq_x2
+        ldx #7               ; sprites back on for the 3D view
+-       lda cur_ptr,x
+        sta SCREEN_A+$3f8,x
+        sta SCREEN_B+$3f8,x
+        dex
+        bpl -
+        lda cur_en
+        sta $d015
+        ldx irq_x2
+        lda #<irq
+        sta $fffe
+        lda #>irq
+        sta $ffff
+        lda #BAR_LINE
+        sta $d012
+        lda #$ff
+        sta $d019
+        lda irq_a2
+        rti
 
 bank_bits .byte 2, 1
 
@@ -818,7 +862,8 @@ srt_inc inc k
         jmp srt_i
 srt_done
 
-        ; hardware sprite k <- vis entry ord[k]
+        ; cyborg k (nearest first) <- vis entry ord[k]: sprite 2k is its
+        ; top half, 2k+1 its bottom half
         lda #0
         sta sh_en
         sta sh_msb
@@ -827,15 +872,17 @@ srt_done
         ldx #0
 spr_assign
         cpx nvis
-        bne +
-        rts
+        beq +
+        cpx #MAXVIS
+        bne ++
++       rts
 +       stx k
         ldy ord,x
         sty idx              ; vis entry
         lda vis_h,y
-        tay                  ; Y = halfh
+        tay                  ; Y = h2
         ldx idx
-        lda vis_sxlo,x       ; x = screen x + 24 - half width
+        lda vis_sxlo,x       ; x = screen x + 24 - half sprite width
         clc
         adc #24
         sta t
@@ -851,37 +898,40 @@ spr_assign
         bmi spr_skip         ; off the left edge
         cmp #2
         bcs spr_skip
+        sta t2
         ldx k
-        cmp #1
-        bne +
-        lda sh_msb
-        ora bit_tab,x
-        sta sh_msb
-+       lda t
+        lda pair_tab,x
+        sta dlo              ; this pair's bits in the sprite registers
+        txa
+        asl a
+        tax                  ; X = top sprite
+        lda t
         sta sh_x,x
-        lda spr_exp,y
+        sta sh_x+1,x
+        lda t2
+        beq +
+        lda sh_msb
+        ora dlo
+        sta sh_msb
++       lda spr_exp,y
         beq +
         lda sh_xexp
-        ora bit_tab,x
+        ora dlo
         sta sh_xexp
+        lda sh_yexp
+        ora dlo
         sta sh_yexp
 +       lda spr_frame,y
+        asl a
         clc
-        adc #SPR_PTR0
+        adc #SPR_PTR0+1
         sta sh_ptr,x
-        lda ticks            ; hover: bob by a pixel or two
-        clc
-        adc idx
-        adc idx
-        and #31
-        sta t
-        lda #147             ; centred on the horizon (raster 51 + 96)
-        sec
-        sbc spr_hh,y
-        ldy t
-        clc
-        adc bob_tab,y
+        adc #1
+        sta sh_ptr+1,x
+        lda spr_ty,y         ; feet on the floor line
         sta sh_y,x
+        lda spr_by,y
+        sta sh_y+1,x
         ldy idx              ; colour from the enemy's state
         lda vis_obj,y
         tay
@@ -904,8 +954,9 @@ sc_state
         tay
         lda state_col,y
 sc_set  sta sh_col,x
+        sta sh_col+1,x
         lda sh_en
-        ora bit_tab,x
+        ora dlo
         sta sh_en
 spr_skip
         ldx k
@@ -1117,12 +1168,10 @@ shoot   lda ammo             ; out of ammo: nothing happens
 -       cpx nvis
         beq shot_done
         ldy ord,x
-        lda vis_h,y          ; half width on screen, plus a little slack
+        lda vis_h,y          ; half its width on screen, plus a little slack
         sty idx
         tay
-        lda spr_hw,y
-        clc
-        adc #3
+        lda spr_hit,y
         sta t
         ldy idx
         lda vis_sxlo,y       ; distance from the centre, 160
@@ -1160,7 +1209,7 @@ shot_hit
         bcc +
         lda #99
 +       sta ammo
-        dec drones
+        dec cyborgs
         bne shot_done
         lda #G_CLEAR         ; that was the last one
         sta gstate
@@ -1661,9 +1710,9 @@ hud_update
         lda ammo
         ldx #19
         jsr put2
-        lda drones
+        lda cyborgs
         ora #$30
-        sta hud_buf+31
+        sta hud_buf+32
         jmp hud_show
 hud_msg ldx #39
 -       cmp #G_DEAD
@@ -1756,7 +1805,7 @@ cell_hi .for c := 0, c < 40, c += 1
         .next
 
         .enc "screen"        ; lower case: screen codes 1-26, as in hud_font
-hud_tmpl .text " health 000   ammo 00   drones 0"
+hud_tmpl .text " health 000   ammo 00   cyborgs 0"
         .fill 40 - (* - hud_tmpl), $20
 msg_dead .text "   destroyed - press fire to restart"
         .fill 40 - (* - msg_dead), $20
@@ -1764,7 +1813,7 @@ msg_clear .text "   sector clear - fire to play again"
         .fill 40 - (* - msg_clear), $20
         .enc "none"
 hud_cols .byte 0             ; screen RAM colours: labels light grey,
-        .fill 6, $f0         ; health light green, ammo yellow, drones
+        .fill 6, $f0         ; health light green, ammo yellow, cyborgs
         .byte 0              ; light red
         .fill 3, $d0
         .fill 3, 0
@@ -1772,9 +1821,9 @@ hud_cols .byte 0             ; screen RAM colours: labels light grey,
         .byte 0
         .fill 2, $70
         .fill 3, 0
-        .fill 6, $f0
+        .fill 7, $f0
         .byte 0, $a0
-        .fill 8, 0
+        .fill 7, 0
         .cerror * - hud_cols != 40, "hud_cols"
 
 ; --------------------------------------------------------------------------
@@ -1813,7 +1862,7 @@ RIGHT = $f7
 SHOOT = $ef
 NONE  = $ff
 demo_script                  ; east, south, west, open the door, go through,
-                             ; turn to face the drones and fire
+                             ; turn to face the cyborgs and fire
         .byte UP, 68, RIGHT, 21, UP, 51, RIGHT, 21, UP, 51
         .byte LEFT, 21, NONE, 5, SHOOT, 2, NONE, 50, UP, 45
         .byte LEFT, 21, NONE, 40
@@ -1855,10 +1904,10 @@ spawn_xh .byte $07, $05, $0c, $0d, $04, $0c
 spawn_yl .byte $80, $80, $80, $80, $80, $80
 spawn_yh .byte $08, $0b, $02, $09, $0e, $0c
 
-state_col .byte 0, 10, 2, 7  ; dead, idle (light red), chase (red), dying
+state_col .byte 0, 3, 2, 7   ; dead, idle (cyan), chase (red), dying
 dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
 bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
-bob_tab   .byte $00, $00, $01, $01, $01, $01, $01, $01, $02, $01, $01, $01, $01, $01, $01, $00, $00, $00, $ff, $ff, $ff, $ff, $ff, $ff, $fe, $ff, $ff, $ff, $ff, $ff, $ff, $00
+pair_tab  .byte 3, 12, 48, 192
 
         .include "tables.inc"
 
@@ -1894,6 +1943,7 @@ sh_en       .fill 1
 sh_msb      .fill 1
 sh_xexp     .fill 1
 sh_yexp     .fill 1
+cur_ptr     .fill 8          ; sprite pointers shown this frame
 old_hc      .fill 80         ; per buffer and column: half height drawn,
 old_col     .fill 80         ; the colours in its screen RAM,
 old_dlo     .fill 80         ; and what the coprocessor said for it
@@ -1945,7 +1995,7 @@ col_b_r #colcode BITMAP_B + 160
 
         * = TEXTURES
         .include "textures.inc"
-        .cerror tex_door != TEXTURES + $1000 || ff_column != TEXTURES + $1800, "texture layout"
+        .cerror tex_door != TEXTURES + $1000, "texture layout"
         .cerror * > BITMAP_B, "textures overlap bitmap B"
 
         * = HIGH_STASH
