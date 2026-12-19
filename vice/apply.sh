@@ -22,8 +22,8 @@ else
     sed -i 's#^    digimax_resources_shutdown();#&\n    copro_resources_shutdown();#' "$h"
     sed -i 's#^    if (digimax_cart_enabled()) {#    copro_cart_reset();\n&#' "$h"
 
-    # Build: the core is #included by copro_cart.c, so list it as a header.
-    sed -i 's#^\tdigimax.c \\#&\n\tcopro_cart.c \\\n\tcopro_cart.h \\\n\tcopro_core.c \\\n\tcopro_core.h \\#' "$cart/Makefile.am"
+    # Build: copro_cart.c #includes copro_core.c, so only the headers are listed.
+    sed -i 's#^\tdigimax.c \\#&\n\tcopro_cart.c \\\n\tcopro_cart.h \\\n\tcopro_core.h \\#' "$cart/Makefile.am"
 fi
 
 # VICE 3.10 bug: with colour logging on and stdout not a terminal, log.c

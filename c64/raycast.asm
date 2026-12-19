@@ -1,15 +1,20 @@
 ; raycast.asm - C64 side of the coprocessor raycaster (64tass).
 ;
-; The C64 owns the game: map, player, movement, collision, projection and
-; drawing. The coprocessor at $DE00 only casts the 40 rays and returns a
-; perpendicular distance and wall side for each screen column.
+; The C64 owns the game: map, player, doors, enemies, movement, collision,
+; AI, projection and drawing. The coprocessor at $DE00 casts the 40 rays,
+; transforms the objects into screen space and checks line of sight.
 ;
-; Joystick in port 2: up/down to walk, left/right to turn.
+; Joystick in port 2: up/down to walk, left/right to turn, fire to open a
+; door in front of you or to shoot.
 ; Build with -D DEMO=1 to replay a scripted walk instead of reading the stick.
+;
+; Memory: $0400 screen A, $3000 sprite frames, $3800 characters, $3c00
+; screen B (all in VIC bank 0), code and tables from $4000.
 
 COP       = $de00            ; coprocessor registers (see core/copro_core.h)
 SCREEN_A  = $0400
 SCREEN_B  = $3c00
+SPRITES   = $3000
 CHARSET   = $3800
 COLRAM    = $d800
 
@@ -19,7 +24,25 @@ LIT_COL   = 14               ; light blue
 DARK_COL  = 6                ; blue
 
 TURN      = 3                ; angle units per frame (256 = full turn)
-MARGIN    = $50              ; keep 0.31 tiles from walls
+MARGIN    = $50              ; player keeps 0.31 tiles from walls
+OMARGIN   = $40              ; enemies keep 0.25 tiles
+NOBJ      = 6                ; enemies
+NDOORS    = 16
+ESPEED    = 4                ; enemy step per axis per frame (1/256 tiles)
+DETOUR    = 40               ; frames an enemy keeps going round an obstacle
+DOOR_STEP = 6                ; door opens in about 0.85 s (Wolf3D: 0.9 s)
+DOOR_HOLD = 214              ; frames a door stays open (Wolf3D: 300 tics, 4.3 s)
+FIRE      = $10
+
+ST_DEAD   = 0                ; enemy states
+ST_IDLE   = 1
+ST_CHASE  = 2
+ST_DYING  = 3
+
+D_CLOSED  = 0                ; door states
+D_OPENING = 1
+D_OPEN    = 2
+D_CLOSING = 3
 
 posx      = $10              ; 8.8 tiles
 posy      = $12
@@ -34,13 +57,29 @@ joy       = $1e
 mang      = $1f
 vec_lit   = $20              ; column routines for the back buffer
 vec_dark  = $22
-frames    = $24              ; 16-bit count of frames drawn
-demo_ptr  = $26              ; DEMO builds: scripted joystick input
-demo_left = $28
+vec_dlit  = $24
+vec_ddark = $26
+frames    = $28              ; 16-bit count of frames drawn
+demo_ptr  = $2a              ; DEMO builds: scripted joystick input
+demo_left = $2c
+oldjoy    = $2d
+flash     = $2e              ; frames left of the shot flash
+t2        = $2f
+idx       = $30
+stp       = $31              ; 16-bit enemy step
+cx        = $33
+cy        = $34
+nvis      = $35              ; objects on screen this frame
+save_x    = $36
+k         = $37
+dlo       = $38
+dhi       = $39
 
         .weak
 DEMO      = 0
         .endweak
+
+; --------------------------------------------------------------------------
 
         * = $0801
         .word basic_end, 2026
@@ -50,28 +89,34 @@ DEMO      = 0
 basic_end
         .word 0
 
+        * = SPRITES
+        .include "sprites.inc"
+        .cerror * > CHARSET, "sprite frames overlap the character set"
+
+        * = CHARSET
+        .include "chars.inc"
+
+        * = $4000
+
 start   sei
         lda #0
         sta $d020
         sta $dc02            ; CIA1 port A all inputs: plain joystick reads
 
-        lda COP+$0d          ; coprocessor present?
+        lda COP+$0d          ; coprocessor present, protocol 2 or later?
         cmp #$a5
-        beq found
-        ldx #0
+        bne nocop
+        lda COP+$0e
+        cmp #2
+        bcs found
+nocop   ldx #0
 -       lda msg_nocop,x
         beq *
         sta SCREEN_A,x
         inx
         bne -
 
-found   ldx #8*15-1          ; our 15 characters
--       lda charset_data,x
-        sta CHARSET,x
-        dex
-        bpl -
-
-        ldx #0               ; both screens blank, colour RAM: ceiling on
+found   ldx #0               ; both screens blank, colour RAM: ceiling on
 -       lda #0               ; rows 0-12, floor on rows 13-24
         sta SCREEN_A,x
         sta SCREEN_A+$100,x
@@ -108,16 +153,56 @@ found   ldx #8*15-1          ; our 15 characters
         sta $d016
         lda #$1e             ; screen $0400, characters $3800
         sta $d018
+        lda #0
+        sta $d015            ; sprites off until the first frame
+        sta $d01b            ; sprites in front of the walls
+        sta $d01c            ; single-colour sprites
 
-        lda #0               ; send the map
+        lda #0               ; send the map and find the doors
         sta COP+$08
         tax
 -       lda map,x
         sta COP+$09
-        inx
+        cmp #$40
+        bcc +
+        cmp #$60
+        bcs +
+        and #$0f
+        tay
+        txa
+        sta door_tile,y
++       inx
         bne -
 
-        lda #$80             ; start at (2.5, 2.5) facing east
+        ldx #NDOORS-1
+        lda #0
+-       sta door_open,x
+        sta door_state,x
+        dex
+        bpl -
+
+        ldx #NOBJ-1          ; enemies start idle at their spawn points
+-       lda spawn_xl,x
+        sta obj_xl,x
+        lda spawn_xh,x
+        sta obj_xh,x
+        lda spawn_yl,x
+        sta obj_yl,x
+        lda spawn_yh,x
+        sta obj_yh,x
+        lda #ST_IDLE
+        sta obj_state,x
+        txa                  ; odd and even enemies go round opposite ways
+        ror a
+        ror a
+        and #$80
+        sta obj_side,x
+        lda #0
+        sta obj_detour,x
+        dex
+        bpl -
+
+        lda #$80             ; player at (2.5, 2.5) facing east
         sta posx
         sta posy
         lda #2
@@ -129,6 +214,11 @@ found   ldx #8*15-1          ; our 15 characters
         sta frames
         sta frames+1
         sta demo_left
+        sta nvis
+        sta flash
+        sta sh_en
+        lda #$ff
+        sta oldjoy
         lda #<demo_script
         sta demo_ptr
         lda #>demo_script
@@ -137,7 +227,20 @@ found   ldx #8*15-1          ; our 15 characters
 
 mainloop
         jsr input
-        lda posx
+        jsr doors_update
+        jsr enemies_update
+        jsr send
+        lda #$01             ; cast and transform
+        sta COP+$0f
+-       bit COP+$0f          ; wait while busy
+        bmi -
+        jsr draw
+        jsr sprites
+        jsr flip
+        jmp mainloop
+
+; Everything the coprocessor needs for this frame.
+send    lda posx
         sta COP+$00
         lda posx+1
         sta COP+$01
@@ -147,37 +250,74 @@ mainloop
         sta COP+$03
         lda angle
         sta COP+$04
-        lda #$01             ; cast
-        sta COP+$0f
--       bit COP+$0f          ; wait while busy
-        bmi -
-        jsr draw
-        jsr flip
-        jmp mainloop
+        ldx #NDOORS-1
+-       lda door_open,x
+        sta COP+$10,x
+        dex
+        bpl -
+        lda #NOBJ
+        sta COP+$06
+        ldx #NOBJ-1
+-       txa
+        asl a
+        asl a
+        tay
+        lda obj_xl,x
+        sta COP+$20,y
+        lda obj_xh,x
+        sta COP+$21,y
+        lda obj_yl,x
+        sta COP+$22,y
+        lda obj_yh,x
+        sta COP+$23,y
+        dex
+        bpl -
+        rts
 
 ; --------------------------------------------------------------------------
-; Drawing: distance -> half wall height via table, then an unrolled column.
+; Walls: distance -> half wall height via table, then an unrolled column.
 
 draw    ldx #39
 column  lda COP+$a8,x        ; distance high byte
-        cmp #4
-        bcs farcol
-        sta t                ; under 4 tiles: index = distance >> 2
+        sta t
         lda COP+$80,x
+        jsr halfh_of
+        tay                  ; Y = half height, 0-100
+        lda COP+$d0,x
+        sta t
+        and #$60
+        cmp #$40
+        beq isdoor
+        bit t
+        bmi +
+        jmp (vec_lit)
++       jmp (vec_dark)
+isdoor  bit t
+        bmi +
+        jmp (vec_dlit)
++       jmp (vec_ddark)
+nextcol dex
+        bpl column
+        rts
+
+; Distance (A = low byte, t = high byte, 8.8 tiles) -> A = half height.
+; Under 4 tiles in 1/64-tile steps, then 1/16-tile steps up to 16 tiles.
+halfh_of
+        ldy t
+        cpy #4
+        bcs +
         lsr t
         ror a
         lsr t
         ror a
         tay
         lda near_tab,y
-        jmp gotcol
-farcol  cmp #16
+        rts
++       cpy #16
         bcc +
-        lda far_tab+255      ; 16 tiles or more
-        jmp gotcol
-+       sta t                ; 4-16 tiles: index = distance >> 4
-        lda COP+$80,x
-        lsr t
+        lda far_tab+255
+        rts
++       lsr t
         ror a
         lsr t
         ror a
@@ -187,13 +327,6 @@ farcol  cmp #16
         ror a
         tay
         lda far_tab,y
-gotcol  tay                  ; Y = half height, 0-100
-        lda COP+$d0,x
-        bmi +
-        jmp (vec_lit)
-+       jmp (vec_dark)
-nextcol dex
-        bpl column
         rts
 
 drawcol .macro screen, rows
@@ -204,12 +337,220 @@ drawcol .macro screen, rows
         jmp nextcol
         .endm
 
-draw_lit_a   #drawcol SCREEN_A, rows_lit
-draw_dark_a  #drawcol SCREEN_A, rows_dark
-draw_lit_b   #drawcol SCREEN_B, rows_lit
-draw_dark_b  #drawcol SCREEN_B, rows_dark
+draw_lit_a    #drawcol SCREEN_A, rows_lit
+draw_dark_a   #drawcol SCREEN_A, rows_dark
+draw_dlit_a   #drawcol SCREEN_A, rows_door_lit
+draw_ddark_a  #drawcol SCREEN_A, rows_door_dark
+draw_lit_b    #drawcol SCREEN_B, rows_lit
+draw_dark_b   #drawcol SCREEN_B, rows_dark
+draw_dlit_b   #drawcol SCREEN_B, rows_door_lit
+draw_ddark_b  #drawcol SCREEN_B, rows_door_dark
 
-; Show the screen just drawn at the bottom of the frame, draw the other next.
+; --------------------------------------------------------------------------
+; Objects -> hardware sprites. The coprocessor gave screen X, depth and
+; flags; the C64 hides what is behind a nearer wall, sizes the rest from
+; the same height table as the walls, sorts them nearest first (sprite 0
+; is drawn in front) and fills the shadow registers that flip applies.
+
+sprites lda #0
+        sta nvis
+        ldx #0
+spr_obj lda obj_state,x
+        beq spr_next
+        lda COP+$60,x        ; in front of the camera?
+        bpl spr_next
+        lda COP+$58,x        ; depth under 16 tiles?
+        cmp #16
+        bcs spr_next
+        sta dhi
+        lda COP+$50,x
+        sta dlo
+        lda COP+$48,x        ; screen X: keep -24 .. 343
+        beq spr_on           ; 0-255
+        cmp #1
+        beq +
+        cmp #$ff
+        bne spr_next
+        lda COP+$40,x        ; -24 .. -1
+        cmp #232
+        bcc spr_next
+        ldy #0               ; column 0
+        jmp spr_col
++       lda COP+$40,x        ; 256 .. 343
+        cmp #88
+        bcs spr_next
+        cmp #64              ; 320 and over: column 39
+        bcc +
+        ldy #39
+        jmp spr_col
++       lsr a                ; (256 + lo) / 8
+        lsr a
+        lsr a
+        ora #32
+        tay
+        jmp spr_col
+spr_on  lda COP+$40,x
+        lsr a
+        lsr a
+        lsr a
+        tay
+spr_col lda dlo              ; behind the wall in its centre column?
+        cmp COP+$80,y
+        lda dhi
+        sbc COP+$a8,y
+        bcs spr_next
+        lda dhi
+        sta t
+        lda dlo
+        jsr halfh_of
+        sta t2               ; halfh
+        tay
+        lda spr_frame,y
+        cmp #$ff             ; too small to draw
+        beq spr_next
+        ldy nvis
+        lda t2
+        sta vis_h,y
+        lda dlo
+        sta vis_dlo,y
+        lda dhi
+        sta vis_dhi,y
+        lda COP+$40,x
+        sta vis_sxlo,y
+        lda COP+$48,x
+        sta vis_sxhi,y
+        txa
+        sta vis_obj,y
+        inc nvis
+spr_next
+        inx
+        cpx #NOBJ
+        bne spr_obj
+spr_sort                     ; insertion sort of ord[] by depth, nearest first
+        ldx #0
+-       cpx nvis
+        beq +
+        txa
+        sta ord,x
+        inx
+        bne -
++       lda #1
+        sta k
+srt_i   lda k
+        cmp nvis
+        bcs srt_done
+        tax
+srt_j   cpx #0
+        beq srt_inc
+        ldy ord-1,x          ; previous entry's depth
+        lda vis_dlo,y
+        sta dlo
+        lda vis_dhi,y
+        sta dhi
+        ldy ord,x            ; current nearer than previous?
+        lda vis_dlo,y
+        cmp dlo
+        lda vis_dhi,y
+        sbc dhi
+        bcs srt_inc
+        lda ord-1,x          ; swap and keep going down
+        sta ord,x
+        tya
+        sta ord-1,x
+        dex
+        jmp srt_j
+srt_inc inc k
+        jmp srt_i
+srt_done
+
+        ; hardware sprite k <- vis entry ord[k]
+        lda #0
+        sta sh_en
+        sta sh_msb
+        sta sh_xexp
+        sta sh_yexp
+        ldx #0
+spr_assign
+        cpx nvis
+        bne +
+        rts
++       stx k
+        ldy ord,x
+        sty idx              ; vis entry
+        lda vis_h,y
+        tay                  ; Y = halfh
+        ldx idx
+        lda vis_sxlo,x       ; x = screen x + 24 - half width
+        clc
+        adc #24
+        sta t
+        lda vis_sxhi,x
+        adc #0
+        sta t2
+        lda t
+        sec
+        sbc spr_hw,y
+        sta t
+        lda t2
+        sbc #0
+        bmi spr_skip         ; off the left edge
+        cmp #2
+        bcs spr_skip
+        ldx k
+        cmp #1
+        bne +
+        lda sh_msb
+        ora bit_tab,x
+        sta sh_msb
++       lda t
+        sta sh_x,x
+        lda spr_exp,y
+        beq +
+        lda sh_xexp
+        ora bit_tab,x
+        sta sh_xexp
+        sta sh_yexp
++       lda spr_frame,y
+        clc
+        adc #SPRITES/64
+        sta sh_ptr,x
+        lda frames           ; hover: bob by a pixel or two
+        clc
+        adc idx
+        adc idx
+        and #31
+        sta t
+        lda #151             ; centred on the horizon (raster 51 + 100)
+        sec
+        sbc spr_hh,y
+        ldy t
+        clc
+        adc bob_tab,y
+        sta sh_y,x
+        ldy idx              ; colour from the enemy's state
+        lda vis_obj,y
+        tay
+        lda obj_state,y
+        cmp #ST_DYING
+        bne +
+        lda obj_timer,y
+        and #7
+        tay
+        lda dying_col,y
+        jmp ++
++       tay
+        lda state_col,y
++       sta sh_col,x
+        lda sh_en
+        ora bit_tab,x
+        sta sh_en
+spr_skip
+        ldx k
+        inx
+        jmp spr_assign
+
+; Show the screen just drawn at the bottom of the frame, draw the other
+; next, and move the sprites at the same moment.
 flip
 -       lda $d012
         cmp #251
@@ -223,31 +564,66 @@ flip
         beq +
         lda #$fe             ; screen $3c00
         sta $d018
-        jmp target_a
+        ldx #7
+-       lda sh_ptr,x
+        sta SCREEN_B+$3f8,x
+        dex
+        bpl -
+        jsr target_a
+        jmp flip_spr
 +       lda #$1e             ; screen $0400
         sta $d018
-        jmp target_b
+        ldx #7
+-       lda sh_ptr,x
+        sta SCREEN_A+$3f8,x
+        dex
+        bpl -
+        jsr target_b
+flip_spr
+        ldx #7
+-       txa
+        asl a
+        tay
+        lda sh_x,x
+        sta $d000,y
+        lda sh_y,x
+        sta $d001,y
+        lda sh_col,x
+        sta $d027,x
+        dex
+        bpl -
+        lda sh_msb
+        sta $d010
+        lda sh_xexp
+        sta $d01d
+        lda sh_yexp
+        sta $d017
+        lda sh_en
+        sta $d015
+        lda flash            ; muzzle flash in the border
+        beq +
+        dec flash
+        bne +
+        lda #0
+        sta $d020
++       rts
 
 target_a
-        lda #<draw_lit_a
-        sta vec_lit
-        lda #>draw_lit_a
-        sta vec_lit+1
-        lda #<draw_dark_a
-        sta vec_dark
-        lda #>draw_dark_a
-        sta vec_dark+1
+        ldx #7
+-       lda vecs_a,x
+        sta vec_lit,x
+        dex
+        bpl -
         rts
 target_b
-        lda #<draw_lit_b
-        sta vec_lit
-        lda #>draw_lit_b
-        sta vec_lit+1
-        lda #<draw_dark_b
-        sta vec_dark
-        lda #>draw_dark_b
-        sta vec_dark+1
+        ldx #7
+-       lda vecs_b,x
+        sta vec_lit,x
+        dex
+        bpl -
         rts
+vecs_a  .word draw_lit_a, draw_dark_a, draw_dlit_a, draw_ddark_a
+vecs_b  .word draw_lit_b, draw_dark_b, draw_dlit_b, draw_ddark_b
 
 ; --------------------------------------------------------------------------
 ; Input, movement and collision: all on the C64.
@@ -282,7 +658,16 @@ input
         bne +
         lda #128
         jsr move
-+       rts
++       lda joy              ; fire, on the press only
+        and #FIRE
+        bne +
+        lda oldjoy
+        and #FIRE
+        beq +
+        jsr use_or_shoot
++       lda joy
+        sta oldjoy
+        rts
 
 ; A = direction relative to the view angle.
 move    clc
@@ -317,8 +702,7 @@ move    clc
         asl a
         asl a
         ora probe
-        tay
-        lda map,y
+        jsr passable
         bne +
         lda nx
         sta posx
@@ -340,8 +724,7 @@ move    clc
         asl a
         asl a
         ora posx+1
-        tay
-        lda map,y
+        jsr passable
         bne +
         lda nx
         sta posy
@@ -365,8 +748,481 @@ probe_x lda dx+1
         sbc #0
         rts
 
+; A = map index. Returns A = 0 (Z set) if it can be walked through:
+; empty, or a door that is all the way open. Keeps X.
+passable
+        tay
+        lda map,y
+        beq ++
+        cmp #$40
+        bcc +
+        cmp #$60
+        bcs +
+        and #$0f
+        tay
+        lda door_open,y
+        eor #$ff             ; 0 only when fully open
+        rts
++       lda #1
++       rts
+
+; Signed byte in A -> A = value >> 3 (arithmetic), Y = sign extension.
+scale   ldy #0
+        cmp #$80
+        bcc +
+        dey
++       cmp #$80
+        ror a
+        cmp #$80
+        ror a
+        cmp #$80
+        ror a
+        rts
+
+; Fire: open a door just ahead (0.74 tiles), otherwise shoot.
+use_or_shoot
+        ldy angle
+        lda cos_tab,y
+        jsr reach
+        clc
+        adc posx
+        tya
+        adc posx+1
+        sta probe
+        lda angle
+        sec
+        sbc #64
+        tay
+        lda cos_tab,y
+        jsr reach
+        clc
+        adc posy
+        tya
+        adc posy+1
+        asl a
+        asl a
+        asl a
+        asl a
+        ora probe
+        tay
+        lda map,y
+        cmp #$40
+        bcc shoot
+        cmp #$60
+        bcs shoot
+        and #$0f
+        tax
+        jmp open_door
+
+; Hit scan: the nearest enemy on screen that covers the centre of the view.
+; The list is sorted nearest first.
+shoot   lda #1               ; white flash in the border
+        sta $d020
+        lda #3
+        sta flash
+        ldx #0
+-       cpx nvis
+        beq shot_done
+        ldy ord,x
+        lda vis_h,y          ; half width on screen, plus a little slack
+        sty idx
+        tay
+        lda spr_hw,y
+        clc
+        adc #3
+        sta t
+        ldy idx
+        lda vis_sxlo,y       ; distance from the centre, 160
+        sec
+        sbc #160
+        sta t2
+        lda vis_sxhi,y
+        sbc #0
+        beq shot_pos
+        cmp #$ff
+        bne shot_next
+        lda t2               ; negative: compare -d - 1 with the width
+        eor #$ff
+        cmp t
+        bcc shot_hit
+        bcs shot_next
+shot_pos
+        lda t2
+        cmp t
+        bcc shot_hit
+shot_next
+        inx
+        jmp -
+shot_hit
+        lda vis_obj,y
+        tay
+        lda #ST_DYING
+        sta obj_state,y
+        lda #24
+        sta obj_timer,y
+shot_done
+        rts
+
+; Signed byte A -> A (lo), Y (hi) = A * 1.5, as an 8.8 offset.
+reach   sta t
+        ldy #0
+        cmp #$80
+        bcc +
+        ldy #$ff
++       sty t2
+        cmp #$80
+        ror a
+        clc
+        adc t
+        pha
+        lda t2
+        adc t2
+        tay
+        pla
+        rts
+
+; --------------------------------------------------------------------------
+; Doors, after Wolf3D's WL_ACT1.C: open, hold, close, and reopen if anything
+; is in the doorway.
+
+doors_update
+        ldx #NDOORS-1
+dr_loop lda door_state,x
+        beq dr_next
+        cmp #D_OPENING
+        bne dr_open
+        lda door_open,x
+        clc
+        adc #DOOR_STEP
+        bcc +
+        lda #D_OPEN
+        sta door_state,x
+        lda #DOOR_HOLD
+        sta door_timer,x
+        lda #$ff
++       sta door_open,x
+        jmp dr_next
+dr_open cmp #D_OPEN
+        bne dr_close
+        dec door_timer,x
+        bne dr_next
+        jsr door_occupied
+        beq +
+        inc door_timer,x     ; someone's in it: try again next frame
+        jmp dr_next
++       lda #D_CLOSING
+        sta door_state,x
+        jmp dr_next
+dr_close
+        jsr door_occupied
+        beq +
+        lda #D_OPENING
+        sta door_state,x
+        jmp dr_next
++       lda door_open,x
+        sec
+        sbc #DOOR_STEP
+        bcs +
+        lda #D_CLOSED
+        sta door_state,x
+        lda #0
++       sta door_open,x
+dr_next dex
+        bpl dr_loop
+        rts
+
+; X = door. Returns A != 0 if the player or a live enemy is in its tile.
+door_occupied
+        lda posy+1
+        asl a
+        asl a
+        asl a
+        asl a
+        ora posx+1
+        cmp door_tile,x
+        beq dr_occ
+        ldy #NOBJ-1
+-       lda obj_state,y
+        beq +
+        cmp #ST_DYING
+        beq +
+        lda obj_yh,y
+        asl a
+        asl a
+        asl a
+        asl a
+        ora obj_xh,y
+        cmp door_tile,x
+        beq dr_occ
++       dey
+        bpl -
+        lda #0
+        rts
+dr_occ  lda #1
+        rts
+
+; X = door: start it opening, or keep an open one open for longer.
+open_door
+        lda door_state,x
+        cmp #D_OPEN
+        bne +
+        lda #DOOR_HOLD
+        sta door_timer,x
+        rts
++       cmp #D_OPENING
+        beq +
+        lda #D_OPENING
+        sta door_state,x
++       rts
+
+; --------------------------------------------------------------------------
+; Enemies, after Wolf3D's stand / chase states (WL_ACT2.C): idle until the
+; player is in sight, then close in, opening doors on the way.
+
+enemies_update
+        ldx #NOBJ-1
+en_loop lda obj_state,x
+        cmp #ST_IDLE
+        bne +
+        lda COP+$60,x        ; line of sight from the last cast
+        and #$40
+        beq en_next
+        lda #ST_CHASE
+        sta obj_state,x
+        jmp en_next
++       cmp #ST_CHASE
+        bne +
+        jsr chase
+        jmp en_next
++       cmp #ST_DYING
+        bne en_next
+        dec obj_timer,x
+        bne en_next
+        lda #ST_DEAD
+        sta obj_state,x
+en_next dex
+        bpl en_loop
+        rts
+
+; X = enemy. Step towards the player on each axis, stopping 3/4 of a tile off.
+chase   sec
+        lda posx
+        sbc obj_xl,x
+        sta dx
+        lda posx+1
+        sbc obj_xh,x
+        sta dx+1
+        sec
+        lda posy
+        sbc obj_yl,x
+        sta dy
+        lda posy+1
+        sbc obj_yh,x
+        sta dy+1
+        lda dx
+        ldy dx+1
+        jsr axis_class
+        sta cx
+        lda dy
+        ldy dy+1
+        jsr axis_class
+        sta cy
+        cmp #2
+        beq ch_go
+        lda cx
+        cmp #2
+        beq ch_go
+        rts                  ; close enough on both axes
+ch_go   lda obj_detour,x     ; going round something?
+        beq ch_x
+        dec obj_detour,x
+        lda obj_detaxis,x
+        bmi +
+        jsr side_x           ; slide along X, keep trying Y
+        lda cy
+        beq ch_done
+        lda dy+1
+        jsr dir_step
+        jmp en_try_y
++       jsr side_y           ; slide along Y, keep trying X
+        lda cx
+        beq ch_done
+        lda dx+1
+        jsr dir_step
+        jmp en_try_x
+ch_x    lda cx
+        beq ch_y
+        lda dx+1
+        jsr dir_step
+        jsr en_try_x
+        beq ch_y             ; moved
+        lda cy               ; blocked, and no Y move wanted: go round
+        bne ch_y
+        lda #$80
+        sta obj_detaxis,x
+        lda #DETOUR
+        sta obj_detour,x
+        jmp side_y
+ch_y    lda cy
+        beq ch_done
+        lda dy+1
+        jsr dir_step
+        jsr en_try_y
+        beq ch_done
+        lda cx
+        bne ch_done
+        lda #0
+        sta obj_detaxis,x
+        lda #DETOUR
+        sta obj_detour,x
+        jmp side_x
+ch_done rts
+
+; Blocked head-on, like Wolf3D's SelectChaseDir trying another direction:
+; commit to sliding sideways for DETOUR frames, switching sides if that is
+; blocked too.
+side_x  lda obj_side,x
+        jsr dir_step
+        jsr en_try_x
+        beq +
+        lda obj_side,x
+        eor #$80
+        sta obj_side,x
++       rts
+side_y  lda obj_side,x
+        jsr dir_step
+        jsr en_try_y
+        beq +
+        lda obj_side,x
+        eor #$80
+        sta obj_side,x
++       rts
+
+; A bit 7 = sign -> A (lo), Y (hi) = +/- ESPEED.
+dir_step
+        bmi +
+        lda #ESPEED
+        ldy #0
+        rts
++       lda #256-ESPEED
+        ldy #$ff
+        rts
+
+; A (lo), Y (hi) = signed distance. A = 0 under 1/16 tile, 1 under 3/4,
+; 2 further.
+axis_class
+        cpy #0
+        beq ac_pos
+        cpy #$ff
+        bne ac_far
+        eor #$ff             ; negative: magnitude = -value
+        clc
+        adc #1
+        beq ac_far           ; exactly -256
+ac_pos  cmp #$10
+        bcc ac_tiny
+        cmp #$c0
+        bcc ac_small
+ac_far  lda #2
+        rts
+ac_small
+        lda #1
+        rts
+ac_tiny lda #0
+        rts
+
+; X = enemy, A/Y = step. Move along X if the tile ahead is free; if it is
+; a door, open it. Returns A = 0 (Z set) if it moved.
+en_try_x
+        sta stp
+        sty stp+1
+        clc
+        lda obj_xl,x
+        adc stp
+        sta nx
+        lda obj_xh,x
+        adc stp+1
+        sta nx+1
+        jsr en_probe
+        sta probe
+        lda obj_yh,x
+        asl a
+        asl a
+        asl a
+        asl a
+        ora probe
+        sta idx
+        jsr passable
+        bne en_blocked
+        lda nx
+        sta obj_xl,x
+        lda nx+1
+        sta obj_xh,x
+        lda #0               ; moved
+        rts
+
+en_try_y
+        sta stp
+        sty stp+1
+        clc
+        lda obj_yl,x
+        adc stp
+        sta nx
+        lda obj_yh,x
+        adc stp+1
+        sta nx+1
+        jsr en_probe
+        asl a
+        asl a
+        asl a
+        asl a
+        ora obj_xh,x
+        sta idx
+        jsr passable
+        bne en_blocked
+        lda nx
+        sta obj_yl,x
+        lda nx+1
+        sta obj_yh,x
+        lda #0               ; moved
+        rts
+
+en_blocked
+        ldy idx
+        lda map,y
+        cmp #$40
+        bcc +
+        cmp #$60
+        bcs +
+        and #$0f
+        stx save_x
+        tax
+        jsr open_door
+        ldx save_x
++       lda #1               ; blocked
+        rts
+
+; Tile coordinate OMARGIN ahead of nx in the direction of stp.
+en_probe
+        lda stp+1
+        bmi +
+        clc
+        lda nx
+        adc #OMARGIN
+        lda nx+1
+        adc #0
+        rts
++       sec
+        lda nx
+        sbc #OMARGIN
+        lda nx+1
+        sbc #0
+        rts
+
+; --------------------------------------------------------------------------
 ; Scripted input: pairs of (joystick byte, frames), ended by a 0 count.
 ; demo_ptr points at the current step, demo_left counts its frames down.
+
 demo_joy
         lda demo_left
         bne +
@@ -396,50 +1252,84 @@ UP    = $fe
 DOWN  = $fd
 LEFT  = $fb
 RIGHT = $f7
+SHOOT = $ef
 NONE  = $ff
-demo_script                  ; east, south, west, through the door, look round
+demo_script                  ; east, south, west, open the door, go through,
+                             ; turn to face the drones and fire
         .byte UP, 68, RIGHT, 21, UP, 51, RIGHT, 21, UP, 51
-        .byte LEFT, 21, UP, 45, LEFT, 21, NONE, 25, RIGHT, 60, UP, 40
+        .byte LEFT, 21, NONE, 5, SHOOT, 2, NONE, 50, UP, 45
+        .byte LEFT, 21, NONE, 40
+        .byte SHOOT, 2, NONE, 30, SHOOT, 2, NONE, 30, SHOOT, 2, NONE, 30
+        .byte RIGHT, 30, SHOOT, 2, NONE, 30, LEFT, 30
         .byte NONE, 1, 0, 0
-
-; Signed byte in A -> A = value >> 3 (arithmetic), Y = sign extension.
-scale   ldy #0
-        cmp #$80
-        bcc +
-        dey
-+       cmp #$80
-        ror a
-        cmp #$80
-        ror a
-        cmp #$80
-        ror a
-        rts
 
 ; --------------------------------------------------------------------------
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor at $de00", 0
+        .text "no coprocessor (protocol 2) at $de00", 0
         .enc "none"
 
-; 16 x 16 map: 0 empty, anything else a wall.
+; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
+; $50-$5f door crossed north-south.
 map     .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
         .byte 1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1
         .byte 1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1
-        .byte 1,0,0,2,2,0,0,0,0,0,0,3,0,3,0,1
+        .byte 1,0,0,2,2,0,0,0,$41,0,0,3,0,3,0,1
         .byte 1,0,0,2,2,0,0,0,1,0,0,0,0,0,0,1
         .byte 1,0,0,0,0,0,0,0,1,0,0,3,0,3,0,1
-        .byte 1,1,1,0,1,1,1,1,1,1,0,0,0,0,0,1
-        .byte 1,0,0,0,0,0,0,0,0,1,1,1,0,1,1,1
+        .byte 1,1,1,$50,1,1,1,1,1,1,0,0,0,0,0,1
+        .byte 1,0,0,0,0,0,0,0,0,1,1,1,$52,1,1,1
         .byte 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
         .byte 1,0,0,4,0,0,4,0,0,1,0,0,0,0,0,1
         .byte 1,0,0,0,0,0,0,0,0,1,0,2,2,2,0,1
         .byte 1,0,0,4,0,0,4,0,0,1,0,2,0,0,0,1
         .byte 1,0,0,0,0,0,0,0,0,1,0,2,0,2,0,1
-        .byte 1,1,1,0,1,1,1,1,0,1,0,0,0,2,0,1
+        .byte 1,1,1,$53,1,1,1,1,$54,1,0,0,0,2,0,1
         .byte 1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1
         .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 
+; Enemy spawn points (8.8 tiles).
+; x: [7.5, 5.0, 12.5, 13.5, 4.5, 12.5]
+; y: [8.5, 11.5, 2.5, 9.5, 14.5, 12.5]
+spawn_xl .byte $80, $00, $80, $80, $80, $80
+spawn_xh .byte $07, $05, $0c, $0d, $04, $0c
+spawn_yl .byte $80, $80, $80, $80, $80, $80
+spawn_yh .byte $08, $0b, $02, $09, $0e, $0c
+
+state_col .byte 0, 10, 2, 7  ; dead, idle (light red), chase (red), dying
+dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
+bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
+bob_tab   .byte $00, $00, $01, $01, $01, $01, $01, $01, $02, $01, $01, $01, $01, $01, $01, $00, $00, $00, $ff, $ff, $ff, $ff, $ff, $ff, $fe, $ff, $ff, $ff, $ff, $ff, $ff, $00
+
         .include "tables.inc"
 
-        .cerror * > CHARSET, "program overlaps the character set"
+; Variables.
+door_open   .fill NDOORS
+door_state  .fill NDOORS
+door_timer  .fill NDOORS
+door_tile   .fill NDOORS
+obj_xl      .fill NOBJ
+obj_xh      .fill NOBJ
+obj_yl      .fill NOBJ
+obj_yh      .fill NOBJ
+obj_state   .fill NOBJ
+obj_timer   .fill NOBJ
+obj_side    .fill NOBJ
+obj_detour  .fill NOBJ
+obj_detaxis .fill NOBJ
+vis_obj     .fill 8
+vis_dlo     .fill 8
+vis_dhi     .fill 8
+vis_sxlo    .fill 8
+vis_sxhi    .fill 8
+vis_h       .fill 8
+ord         .fill 8
+sh_x        .fill 8
+sh_y        .fill 8
+sh_ptr      .fill 8
+sh_col      .fill 8
+sh_en       .fill 1
+sh_msb      .fill 1
+sh_xexp     .fill 1
+sh_yexp     .fill 1

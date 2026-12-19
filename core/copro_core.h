@@ -4,22 +4,37 @@
  * The same file is built into the VICE cartridge model and (later) the
  * RP2350 firmware. It knows nothing about bus timing: the host calls
  * copro_write() / copro_read() with the low 8 bits of an I/O1 address
- * ($DE00-$DEFF) and copro_command() when a command byte arrives.
+ * ($DE00-$DEFF) and copro_run() when a command byte arrives.
  *
- * Register map (offsets from $DE00), protocol version 1:
+ * Register map (offsets from $DE00), protocol version 2:
  *
  *   $00-$01  W   player X, 8.8 fixed point, in map tiles (lo, hi)
  *   $02-$03  W   player Y, 8.8 fixed point
  *   $04      W   view angle, 0-255 = full circle; 0 = +X, 64 = +Y
+ *   $06      W   number of objects in $20-$3F (0-8)
  *   $08      RW  map address (0-255; 16x16 map, index = y*16 + x)
  *   $09      RW  map data; write stores and auto-increments the address
  *   $0D      R   signature $A5
  *   $0E      R   protocol version
- *   $0F      W   command: $01 = cast 40 rays
+ *   $0F      W   command: $01 = cast 40 rays and transform the objects
  *            R   status: bit 7 set while busy
- *   $80-$A7  R   per column: perpendicular distance, low byte (8.8 tiles)
- *   $A8-$CF  R   per column: perpendicular distance, high byte
- *   $D0-$F7  R   per column: bits 0-6 tile id, bit 7 = hit a Y-facing side
+ *   $10-$1F  W   door 0-15 opening: 0 closed ... 255 fully open
+ *   $20-$3F  W   objects 0-7: X lo, X hi, Y lo, Y hi (8.8 tiles)
+ *
+ *   $40-$47  R   object screen X, low byte (pixels, 0-319 on screen)
+ *   $48-$4F  R   object screen X, high byte (signed: off-screen is fine)
+ *   $50-$57  R   object depth, low byte (8.8 tiles along the view)
+ *   $58-$5F  R   object depth, high byte
+ *   $60-$67  R   object flags: bit 7 in front of the camera,
+ *                              bit 6 clear line of sight from the player
+ *   $80-$A7  R   per column: perpendicular wall distance, low byte (8.8)
+ *   $A8-$CF  R   per column: distance, high byte
+ *   $D0-$F7  R   per column: bits 0-6 map tile hit, bit 7 Y-facing side
+ *
+ * Map tiles: 0 empty, $01-$3F wall, $40-$4F door 0-15 with its face on
+ * the tile's X middle (you pass through it east-west), $50-$5F door 0-15
+ * with its face on the Y middle (pass north-south). An opening door
+ * slides sideways: a ray passes the part of the tile that is open.
  */
 #ifndef COPRO_CORE_H
 #define COPRO_CORE_H
@@ -27,24 +42,37 @@
 #include <stdint.h>
 
 #define COPRO_SIGNATURE   0xA5
-#define COPRO_VERSION     0x01
+#define COPRO_VERSION     0x02
 #define COPRO_COLUMNS     40
 #define COPRO_MAP_W       16
 #define COPRO_MAP_H       16
+#define COPRO_OBJECTS     8
+#define COPRO_DOORS       16
 
 #define COPRO_REG_POSX    0x00
 #define COPRO_REG_POSY    0x02
 #define COPRO_REG_ANGLE   0x04
+#define COPRO_REG_NOBJ    0x06
 #define COPRO_REG_MAPADDR 0x08
 #define COPRO_REG_MAPDATA 0x09
 #define COPRO_REG_SIG     0x0D
 #define COPRO_REG_VERSION 0x0E
 #define COPRO_REG_CMD     0x0F
+#define COPRO_REG_DOORS   0x10
+#define COPRO_REG_OBJS    0x20
+#define COPRO_RES_OBJXLO  0x40
+#define COPRO_RES_OBJXHI  0x48
+#define COPRO_RES_OBJDLO  0x50
+#define COPRO_RES_OBJDHI  0x58
+#define COPRO_RES_OBJFLG  0x60
 #define COPRO_RES_DISTLO  0x80
 #define COPRO_RES_DISTHI  0xA8
 #define COPRO_RES_TILE    0xD0
 
 #define COPRO_CMD_CAST    0x01
+
+#define COPRO_TILE_DOORX  0x40   /* $40-$4F */
+#define COPRO_TILE_DOORY  0x50   /* $50-$5F */
 
 typedef struct copro_s {
     uint8_t regs[256];      /* what the C64 sees at $DE00-$DEFF */

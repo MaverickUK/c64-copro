@@ -1,0 +1,80 @@
+/* Host tests for core/copro_core.c: cc -O1 -o test_core tests/test_core.c core/copro_core.c -lm */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "../core/copro_core.h"
+
+static int failures;
+#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+    printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
+
+static copro_t c;
+
+static void set88(int reg, float v) { int f = (int)(v * 256); copro_write(&c, reg, f & 255); copro_write(&c, reg + 1, f >> 8); }
+static float dist(int col) { return (copro_read(&c, 0x80 + col, 0) | copro_read(&c, 0xA8 + col, 0) << 8) / 256.0f; }
+static int tile(int col) { return copro_read(&c, 0xD0 + col, 0); }
+static int objx(int i) { return (short)(copro_read(&c, 0x40 + i, 0) | copro_read(&c, 0x48 + i, 0) << 8); }
+static float objd(int i) { return (copro_read(&c, 0x50 + i, 0) | copro_read(&c, 0x58 + i, 0) << 8) / 256.0f; }
+static int objf(int i) { return copro_read(&c, 0x60 + i, 0); }
+static void cast(void) { copro_run(&c, copro_write(&c, COPRO_REG_CMD, COPRO_CMD_CAST)); }
+
+int main(void)
+{
+    copro_reset(&c);
+    /* Box with a door at (5,2) whose face is on x = 5.5, wall at x = 8. */
+    copro_write(&c, COPRO_REG_MAPADDR, 0);
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) {
+            int t = (x == 0 || y == 0 || x == 15 || y == 15 || x == 8) ? 1 : 0;
+            if (x == 5 && y == 2) t = 0x40;     /* door 0 */
+            copro_write(&c, COPRO_REG_MAPDATA, t);
+        }
+    set88(COPRO_REG_POSX, 2.5f);
+    set88(COPRO_REG_POSY, 2.5f);
+    copro_write(&c, COPRO_REG_ANGLE, 0);       /* east */
+
+    /* Closed door: the middle columns stop at the door plane, 3 tiles away. */
+    copro_write(&c, COPRO_REG_DOORS, 0);
+    cast();
+    CHECK(dist(20) > 2.95f && dist(20) < 3.05f, "closed door dist %.3f", dist(20));
+    CHECK((tile(20) & 0x7F) == 0x40, "closed door tile %02x", tile(20));
+    CHECK(!(tile(20) & 0x80), "x-face door is the lit side");
+
+    /* Fully open: rays pass through to the wall at x = 8. */
+    copro_write(&c, COPRO_REG_DOORS, 255);
+    cast();
+    CHECK(dist(20) > 5.4f && dist(20) < 5.6f, "open door dist %.3f", dist(20));
+
+    /* Half open: the door slides to the high-Y side, so the right of the
+       screen (rays heading +Y) still sees it and the left sees through. */
+    copro_write(&c, COPRO_REG_DOORS, 128);
+    cast();
+    CHECK(dist(22) < 3.1f, "half-open door, right of centre %.3f", dist(22));
+    CHECK(dist(17) > 5.0f, "half-open door, left of centre %.3f", dist(17));
+
+    /* Objects: straight ahead, to the right (+Y), behind, behind a wall. */
+    copro_write(&c, COPRO_REG_DOORS, 0);
+    copro_write(&c, COPRO_REG_NOBJ, 4);
+    set88(0x20, 4.5f);  set88(0x22, 2.5f);
+    set88(0x24, 4.5f);  set88(0x26, 3.5f);
+    set88(0x28, 1.5f);  set88(0x2A, 2.5f);
+    set88(0x2C, 10.5f); set88(0x2E, 2.5f);
+    cast();
+    CHECK(objx(0) > 155 && objx(0) < 165, "ahead: x %d", objx(0));
+    CHECK(objd(0) > 1.95f && objd(0) < 2.05f, "ahead: depth %.3f", objd(0));
+    CHECK((objf(0) & 0xC0) == 0xC0, "ahead: flags %02x", objf(0));
+    CHECK(objx(1) > 200, "right of view: x %d", objx(1));
+    CHECK(!(objf(2) & 0x80), "behind: flags %02x", objf(2));
+    CHECK((objf(3) & 0xC0) == 0x80, "behind wall: in front but no sight, flags %02x", objf(3));
+
+    /* Line of sight through a door: blocked closed, clear when open. */
+    set88(0x20, 6.5f); set88(0x22, 2.5f);
+    cast();
+    CHECK(!(objf(0) & 0x40), "sight through closed door");
+    copro_write(&c, COPRO_REG_DOORS, 255);
+    cast();
+    CHECK(objf(0) & 0x40, "sight through open door");
+
+    printf(failures ? "%d failure(s)\n" : "all core tests passed\n", failures);
+    return failures != 0;
+}

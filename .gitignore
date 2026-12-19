@@ -1,3 +1,6 @@
 *.prg
 *.lst
 c64/tables.inc
+c64/sprites.inc
+c64/chars.inc
+tests/test_core
