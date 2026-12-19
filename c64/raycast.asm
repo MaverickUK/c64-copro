@@ -67,6 +67,14 @@ D_OPENING = 1
 D_OPEN    = 2
 D_CLOSING = 3
 
+G_PLAY    = 0                ; game states
+G_DEAD    = 1
+G_CLEAR   = 2
+
+START_HP  = 100
+START_AMMO = 30
+KILL_AMMO = 4                ; ammo picked up from each drone destroyed
+
 posx      = $10              ; 8.8 tiles
 posy      = $12
 angle     = $14
@@ -81,6 +89,15 @@ mang      = $1f
 h2        = $20              ; column: half wall height in row pairs (0-127)
 tcol      = $21              ; column: texture column (32 bytes)
 tcolf     = $4b              ; and the same column, flipped
+src       = $4d              ; HUD: glyph source
+dsta      = $4f              ; and its cell in bitmaps A and B
+dstb      = $51
+seed      = $53              ; random numbers
+health    = $54
+ammo      = $55
+drones    = $56              ; enemies left
+gstate    = $57              ; G_PLAY, G_DEAD or G_CLEAR
+hud_dirty = $58
 cbase     = $23              ; column code for this buffer and screen half
 jv        = $25              ; entry into the column code
 pp        = $27              ; exit: where the rts goes
@@ -179,6 +196,11 @@ mv_dst  sta FLIPPED,x
         inx
         bne -
 
+        lda #$a7             ; random seed (never 0)
+        sta seed
+
+; A new game starts here, also after "fire to restart".
+new_game
         ldx #0               ; both bitmaps all ceiling/floor ($ff), both
 -       lda #$ff             ; screens all black, colour RAM: ceiling on rows
         .for p := 0, p < $1f00, p += $100
@@ -296,6 +318,8 @@ mv_dst  sta FLIPPED,x
         sta obj_side,x
         lda #0
         sta obj_detour,x
+        sta obj_atk,x
+        sta obj_fire,x
         dex
         bpl -
 
@@ -324,6 +348,16 @@ mv_dst  sta FLIPPED,x
         sta demo_ptr
         lda #>demo_script
         sta demo_ptr+1
+        lda #START_HP
+        sta health
+        lda #START_AMMO
+        sta ammo
+        lda #NOBJ
+        sta drones
+        lda #G_PLAY
+        sta gstate
+        lda #1
+        sta hud_dirty
         cli
 
 ; The game runs at 50 steps a second whatever the frame rate: before each
@@ -340,13 +374,21 @@ frame_start
 +       sta steps
         lda ticks
         sta done
--       jsr input
+st_loop lda gstate
+        bne +
+        jsr input
+        jmp st_logic
++       jsr restart_check    ; game over: wait for fire
+st_logic
         jsr doors_update
         jsr enemies_update
         dec steps
-        bne -
+        bne st_loop
 steps_done
-        jsr send
+        lda hud_dirty
+        beq +
+        jsr hud_update
++       jsr send
         lda #$01             ; cast and transform
         sta COP+$0f
 -       bit COP+$0f          ; wait while busy
@@ -845,15 +887,23 @@ spr_assign
         tay
         lda obj_state,y
         cmp #ST_DYING
-        bne +
+        bne sc_live
         lda obj_timer,y
         and #7
         tay
         lda dying_col,y
-        jmp ++
-+       tay
+        jmp sc_set
+sc_live pha
+        lda obj_fire,y       ; firing: yellow
+        beq sc_state
+        pla
+        lda #7
+        jmp sc_set
+sc_state
+        pla
+        tay
         lda state_col,y
-+       sta sh_col,x
+sc_set  sta sh_col,x
         lda sh_en
         ora bit_tab,x
         sta sh_en
@@ -1053,7 +1103,13 @@ use_or_shoot
 
 ; Hit scan: the nearest enemy on screen that covers the centre of the view.
 ; The list is sorted nearest first.
-shoot   lda #1               ; white flash in the border
+shoot   lda ammo             ; out of ammo: nothing happens
+        bne +
+        rts
++       dec ammo
+        lda #1
+        sta hud_dirty
+        lda #1               ; white flash in the border
         sta $d020
         lda #3
         sta flash
@@ -1097,6 +1153,17 @@ shot_hit
         sta obj_state,y
         lda #24
         sta obj_timer,y
+        lda ammo             ; pick up its ammo
+        clc
+        adc #KILL_AMMO
+        cmp #100
+        bcc +
+        lda #99
++       sta ammo
+        dec drones
+        bne shot_done
+        lda #G_CLEAR         ; that was the last one
+        sta gstate
 shot_done
         rts
 
@@ -1226,10 +1293,16 @@ en_loop lda obj_state,x
         beq en_next
         lda #ST_CHASE
         sta obj_state,x
+        jsr rand             ; reaction time before the first shot
+        and #31
+        clc
+        adc #25
+        sta obj_atk,x
         jmp en_next
 +       cmp #ST_CHASE
         bne +
         jsr chase
+        jsr attack
         jmp en_next
 +       cmp #ST_DYING
         bne en_next
@@ -1457,6 +1530,254 @@ en_probe
         rts
 
 ; --------------------------------------------------------------------------
+; Enemy fire, after Wolf3D's T_Shoot (WL_ACT2.C): an enemy that can see the
+; player shoots after a cooldown; the nearer it is, the likelier a hit and
+; the more it hurts. X = enemy, kept.
+
+attack  lda obj_fire,x       ; muzzle flash on the sprite
+        beq +
+        dec obj_fire,x
++       lda gstate
+        bne at_done
+        lda obj_atk,x
+        beq +
+        dec obj_atk,x
+at_done rts
++       lda COP+$60,x        ; needs a clear line of sight
+        and #$40
+        beq at_done
+        lda posx+1           ; distance in tiles: the larger axis
+        sec
+        sbc obj_xh,x
+        bcs +
+        eor #$ff
+        adc #1
++       sta t
+        lda posy+1
+        sec
+        sbc obj_yh,x
+        bcs +
+        eor #$ff
+        adc #1
++       cmp t
+        bcs +
+        lda t
++       cmp #8               ; out of range
+        bcs at_done
+        sta t
+        lda #8
+        sta obj_fire,x
+        jsr rand             ; next shot in 0.8-2.1 s
+        and #63
+        clc
+        adc #40
+        sta obj_atk,x
+        jsr rand
+        ldy t
+        cmp hit_chance,y
+        bcs at_done          ; missed
+        jsr rand
+        ldy t
+        and dmg_mask,y
+        clc
+        adc dmg_base,y
+        ; fall through
+
+; A = damage to the player.
+damage  sta t
+        lda #2               ; red flash in the border
+        sta $d020
+        lda #6
+        sta flash
+        lda #1
+        sta hud_dirty
+        lda health
+        sec
+        sbc t
+        bcs +
+        lda #0
++       sta health
+        bne +
+        lda #G_DEAD          ; destroyed: the border stays red
+        sta gstate
+        lda #0
+        sta flash
++       rts
+
+;                   distance in tiles: 0    1    2    3    4    5    6    7
+hit_chance .byte                     230, 210, 190, 170, 150, 130, 110, 90
+dmg_mask   .byte                       7,   7,   7,   7,   3,   3,   3,   3
+dmg_base   .byte                       6,   6,   4,   4,   2,   2,   2,   2
+
+; 8-bit Galois LFSR: A = next random number (1-255). Keeps X and Y.
+rand    lda seed
+        asl a
+        bcc +
+        eor #$1d
++       sta seed
+        rts
+
+; Game over: fire (pressed, not held) starts a new game.
+restart_check
+        .if DEMO
+        jsr demo_joy
+        .else
+        lda $dc00
+        .fi
+        sta joy
+        and #FIRE
+        bne +
+        lda oldjoy
+        and #FIRE
+        beq +
+        sei
+        ldx #$ff
+        txs
+        jmp new_game
++       lda joy
+        sta oldjoy
+        rts
+
+; --------------------------------------------------------------------------
+; Status bar in character row 24 of both bitmaps: 3 x 5 glyphs, one per
+; cell, coloured through screen RAM. Redrawn only when something changes.
+
+hud_update
+        lda #0
+        sta hud_dirty
+        lda gstate
+        bne hud_msg
+        ldx #39
+-       lda hud_tmpl,x
+        sta hud_buf,x
+        lda hud_cols,x
+        sta SCREEN_A+960,x
+        sta SCREEN_B+960,x
+        dex
+        bpl -
+        lda health
+        ldx #8
+        jsr put3
+        lda ammo
+        ldx #19
+        jsr put2
+        lda drones
+        ora #$30
+        sta hud_buf+31
+        jmp hud_show
+hud_msg ldx #39
+-       cmp #G_DEAD
+        bne +
+        lda msg_dead,x
+        ldy #$a0             ; light red
+        bne ++
++       lda msg_clear,x
+        ldy #$d0             ; light green
++       sta hud_buf,x
+        tya
+        sta SCREEN_A+960,x
+        sta SCREEN_B+960,x
+        lda gstate
+        dex
+        bpl -
+hud_show
+        ldx #39
+-       lda hud_buf,x
+        jsr hud_glyph
+        dex
+        bpl -
+        rts
+
+; A = 0-255 -> three digits at hud_buf+X (put2: two digits, A < 100).
+put3    ldy #$2f
+        sec
+-       iny
+        sbc #100
+        bcs -
+        adc #100
+        pha
+        tya
+        sta hud_buf,x
+        pla
+        inx
+put2    ldy #$2f
+        sec
+-       iny
+        sbc #10
+        bcs -
+        adc #10
+        pha
+        tya
+        sta hud_buf,x
+        pla
+        ora #$30
+        sta hud_buf+1,x
+        rts
+
+; A = screen code, X = cell 0-39: draw the glyph in both bitmaps. Keeps X.
+hud_glyph
+        sta src
+        lda #0
+        sta src+1
+        asl src
+        rol src+1
+        asl src
+        rol src+1
+        asl src
+        rol src+1
+        lda src
+        clc
+        adc #<hud_font
+        sta src
+        lda src+1
+        adc #>hud_font
+        sta src+1
+        lda cell_lo,x
+        sta dsta
+        sta dstb
+        lda cell_hi,x
+        sta dsta+1
+        clc
+        adc #(BITMAP_B - BITMAP_A) >> 8
+        sta dstb+1
+        ldy #7
+-       lda (src),y
+        sta (dsta),y
+        sta (dstb),y
+        dey
+        bpl -
+        rts
+
+cell_lo .for c := 0, c < 40, c += 1
+        .byte <(BITMAP_A + 24 * 320 + c * 8)
+        .next
+cell_hi .for c := 0, c < 40, c += 1
+        .byte >(BITMAP_A + 24 * 320 + c * 8)
+        .next
+
+        .enc "screen"        ; lower case: screen codes 1-26, as in hud_font
+hud_tmpl .text " health 000   ammo 00   drones 0"
+        .fill 40 - (* - hud_tmpl), $20
+msg_dead .text "   destroyed - press fire to restart"
+        .fill 40 - (* - msg_dead), $20
+msg_clear .text "   sector clear - fire to play again"
+        .fill 40 - (* - msg_clear), $20
+        .enc "none"
+hud_cols .byte 0             ; screen RAM colours: labels light grey,
+        .fill 6, $f0         ; health light green, ammo yellow, drones
+        .byte 0              ; light red
+        .fill 3, $d0
+        .fill 3, 0
+        .fill 4, $f0
+        .byte 0
+        .fill 2, $70
+        .fill 3, 0
+        .fill 6, $f0
+        .byte 0, $a0
+        .fill 8, 0
+        .cerror * - hud_cols != 40, "hud_cols"
+
+; --------------------------------------------------------------------------
 ; Scripted input: pairs of (joystick byte, frames), ended by a 0 count.
 ; demo_ptr points at the current step, demo_left counts its frames down.
 
@@ -1555,6 +1876,9 @@ obj_timer   .fill NOBJ
 obj_side    .fill NOBJ
 obj_detour  .fill NOBJ
 obj_detaxis .fill NOBJ
+obj_atk     .fill NOBJ       ; ticks until it may shoot
+obj_fire    .fill NOBJ       ; ticks of muzzle flash left
+hud_buf     .fill 40
 vis_obj     .fill 8
 vis_dlo     .fill 8
 vis_dhi     .fill 8

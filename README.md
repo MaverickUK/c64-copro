@@ -9,19 +9,21 @@ A maths coprocessor cartridge for the Commodore 64, and a first-person game engi
 <img src="docs/pillar.png" width="24%" alt="A green hull-plate pillar close up">
 </p>
 
-Screenshots are from VICE with the emulated cartridge, running the scripted demo build.
+Screenshots are from VICE with the emulated cartridge, running the scripted demo build. [`docs/preview.mp4`](docs/preview.mp4) is a 14-second video of the same demo.
 
 ## What's in it
 
 - **Texture-mapped walls** in multicolour bitmap mode: 32×32 textures, a texture and colour pair per tile type, and darker colours on Y-facing sides.
 - **Sliding doors.** Fire opens the door in front of you. A door opens in about 0.85 s, stays open for 4.3 s, closes, and reopens if anything is standing in it.
 - **Enemies (placeholder: hovering drones),** drawn with hardware sprites. They're scaled from nine pre-drawn sizes plus the VIC-II's 2× expansion, sorted so nearer ones draw in front, and hidden when a wall is nearer at their centre.
-- **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors. Fire shoots the nearest enemy under the crosshair.
+- **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors.
+- **Combat.** Fire shoots the nearest enemy under the crosshair, using one round of ammo; each drone destroyed gives 4 more. Drones shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s. Nearer drones hit more often and harder. A drone flashes yellow when it fires, and the border flashes red when you're hit.
+- **Status bar** in the bottom character row: health, ammo and drones left, drawn in a small 3×5 font. "Destroyed" at 0 health, "sector clear" when every drone is down; fire starts a new game.
 - **About 12 fps** on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
 
 The flat-shaded character-mode version, which ran at 50 fps, is tagged `charmode-v2`.
 
-Wolf3D's source code (id Software, 1995) was used **as a reference** for the mechanics: door timings and blocking (`WL_ACT1.C`), and stand/chase states and trying another direction when blocked (`WL_ACT2.C`, `WL_STATE.C`). None of its code, art, levels or other data is included. The implementation here is new 6502 and C.
+Wolf3D's source code (id Software, 1995) was used **as a reference** for the mechanics: door timings and blocking (`WL_ACT1.C`), stand/chase states and trying another direction when blocked (`WL_ACT2.C`, `WL_STATE.C`), and enemy fire whose hit chance and damage fall with distance (`T_Shoot` in `WL_ACT2.C`). None of its code, art, levels or other data is included. The implementation here is new 6502 and C.
 
 ## Who does what
 
@@ -42,7 +44,7 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Send and cast | about 1,800 |
 | Drawing a frame while moving | 56,000–100,000, depending on wall height |
 | Drawing a frame standing still (every column unchanged) | 2,800 |
-| Average frame along the demo walk | 83,000 (4.2 PAL frames, **11.8 fps**) |
+| Average frame along the demo walk | 82,000 (4.2 PAL frames, **12.0 fps**) |
 
 Drawing is all C64 work, and it dominates. The coprocessor can't speed it up without drawing for the C64 (see "Where the time goes").
 
@@ -139,6 +141,8 @@ A door sits in the middle of its tile and slides sideways as it opens.
 | `c64/gen_tables.py` | Builds the lookup tables, textures (original placeholder art) and drone sprite frames |
 | `tools/vice_probe.py` | Runs the demo build in headless VICE through the remote monitor, times each frame and takes screenshots |
 
+Character row 24 of both bitmaps is the status bar. It's redrawn into both only when a value changes.
+
 **Memory** (KERNAL and BASIC are switched out; the program loads as one 50 KB file from $0801 to $CFFF):
 
 | Address | Contents |
@@ -207,7 +211,8 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 
 - **Sprite size:** enemies are 0.4 tiles tall and stop growing at 42 pixels, which they reach at about 2 tiles away. Bigger, closer enemies would need several sprites combined per enemy.
 - **Hiding behind walls:** a sprite is hidden or shown as a whole, depending on the wall in its centre column. It can't be partly hidden behind a wall edge.
-- **Enemies don't attack yet.** There is no player health or HUD.
+- **One level, no pickups.** Ammo comes only from destroyed drones, and health doesn't come back.
+- **No sound yet.**
 - **Very close walls:** the texel-row tables stop at a half height of 127 row pairs (about 0.47 tiles away). Nearer than that, the texture is slightly squashed vertically.
 - **Load size:** 50 KB, which loads slowly from a real 1541 without a fast loader or a packer.
 - **Map size:** maps are 16×16.
@@ -215,7 +220,8 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 ## Next steps
 
 - **Your theme:** walls, doors, enemy art, colours and name.
-- **Gameplay:** enemy attacks, player health and ammo, pickups, and a HUD on a raster split.
+- **Sound:** SID effects for shots, hits, doors and drones, and music.
+- **Gameplay:** health and ammo pickups, an exit, more enemy types.
 - **Bigger maps and levels:** 64×64 maps with an object layer.
 - **More from the engine:** more textures, door frames on the walls beside doors, push-walls, SID sound effects and music.
 - **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.
