@@ -1,23 +1,25 @@
 # c64-copro
 
-A maths coprocessor cartridge for the Commodore 64, and a first-person game engine that uses it. The coprocessor sits in the I/O1 area ($DE00–$DEFF) and does only the heavy maths. The C64 runs the game.
+A maths coprocessor cartridge for the Commodore 64, and a first-person game engine that uses it. The coprocessor sits in the I/O areas ($DE00–$DFFF) and does only the heavy maths. The C64 runs the game.
 
 <p>
-<img src="docs/door.png" width="24%" alt="Corridor with a door at the end">
-<img src="docs/door-open.png" width="24%" alt="A door sliding open, close up">
-<img src="docs/drone.png" width="24%" alt="A drone in the next room">
-<img src="docs/drone-hit.png" width="24%" alt="A drone flashing as it is destroyed">
+<img src="docs/corridor.png" width="24%" alt="Stone corridor with hull-plate walls on the right">
+<img src="docs/door.png" width="24%" alt="A sliding door with hazard stripes, half open">
+<img src="docs/drone.png" width="24%" alt="A drone beyond a green pillar">
+<img src="docs/pillar.png" width="24%" alt="A green hull-plate pillar close up">
 </p>
 
 Screenshots are from VICE with the emulated cartridge, running the scripted demo build.
 
 ## What's in it
 
-- **Walls** at full 200-pixel vertical precision, lit and shaded by side.
+- **Texture-mapped walls** in multicolour bitmap mode: 32×32 textures, a texture and colour pair per tile type, and darker colours on Y-facing sides.
 - **Sliding doors.** Fire opens the door in front of you. A door opens in about 0.85 s, stays open for 4.3 s, closes, and reopens if anything is standing in it.
 - **Enemies (placeholder: hovering drones),** drawn with hardware sprites. They're scaled from nine pre-drawn sizes plus the VIC-II's 2× expansion, sorted so nearer ones draw in front, and hidden when a wall is nearer at their centre.
 - **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors. Fire shoots the nearest enemy under the crosshair.
-- Runs at a steady **50 fps** on PAL.
+- **About 12 fps** on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
+
+The flat-shaded character-mode version, which ran at 50 fps, is tagged `charmode-v2`.
 
 Wolf3D's source code (id Software, 1995) was used **as a reference** for the mechanics: door timings and blocking (`WL_ACT1.C`), and stand/chase states and trying another direction when blocked (`WL_ACT2.C`, `WL_STATE.C`). None of its code, art, levels or other data is included. The implementation here is new 6502 and C.
 
@@ -28,28 +30,72 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Owns the map, doors and enemies | Keeps a copy of the map |
 | Joystick, player movement, collision | — |
 | Door timers; enemy behaviour, movement and collision | — |
-| Each frame: sends player position, door openings and enemy positions; starts the work | Casts 40 rays with sliding doors; transforms the enemies into screen space; checks line of sight to each |
-| Turns distances into wall and sprite sizes, sorts and hides sprites, draws the screen | — |
+| Each frame: sends player position, door openings and enemy positions; starts the work | Casts 120 rays with sliding doors (one per column for the distance, two more for the texture coordinate); transforms the enemies into screen space; checks line of sight to each |
+| Turns distances into wall and sprite sizes, picks textures and colours, draws every texel, sorts and hides sprites | — |
 
-### Timing (VICE, PAL)
+### Timing (VICE, PAL, demo walk)
 
 | | C64 cycles |
 |---|---|
-| One frame | 19,656 |
-| Work per frame (input, doors, AI, sending, casting, drawing, sprites) | 15,300–16,600 |
-| Free | about 3,000 (15%) |
+| One PAL frame | 19,656 |
+| Game steps caught up per frame (input, doors, AI; one step per 50 Hz tick) | 800–11,500 |
+| Send and cast | about 1,800 |
+| Drawing a frame while moving | 56,000–100,000, depending on wall height |
+| Drawing a frame standing still (every column unchanged) | 2,800 |
+| Average frame along the demo walk | 83,000 (4.2 PAL frames, **11.8 fps**) |
+
+Drawing is all C64 work, and it dominates. The coprocessor can't speed it up without drawing for the C64 (see "Where the time goes").
 
 The emulated coprocessor reports busy for 400 cycles per command (`-coprocycles`). That's a guess at RP2350 speed, not a measurement.
 
 ## How the screen works
 
-The screen is 40×25 characters in **extended background colour mode (ECM)**. Bits 6–7 of each screen code choose one of four background colours: ceiling, floor, lit wall and dark wall. Fifteen custom characters fill the top or bottom 1–7 pixel rows of a cell. Their pixels take the colour-RAM colour, which is set once at start-up to the ceiling colour on the top 13 rows and the floor colour below. A sixteenth character draws the seams on doors.
+The view is a **multicolour bitmap**: 40 columns of one byte (4 pixels) by 200 rows. The 3D view uses the top 192 rows as 96 *row pairs*. Each texel row is written to two pixel rows, so a texel is 2 pixels wide (one multicolour pixel, 4 hi-res pixels) and at least 2 high. Character row 24 is left black for a status bar.
 
-So walls have full **200-pixel vertical precision**, horizontal resolution is 40 columns, and the colour RAM is **never written** during play. That means both screens ($0400 and $3C00) can be double-buffered with no colour tearing. Sprite positions are kept in shadow registers and applied during the screen swap, so sprites and walls always change on the same frame.
+**Colours.** Each 4×8 cell can show four colours:
 
-Each column is drawn by unrolled code: 25 × `LDA rows+r*101,Y / STA screen+r*40,X`. Y is the half wall height (0–100), which the C64 looks up from the distance in two 256-byte tables. There are eight of these routines: screen A or B, lit or dark side, wall or door.
+| Bit pair | Colour source | Used for |
+|---|---|---|
+| 00 | $D021, black | mortar, seams |
+| 01 | screen RAM, high nibble | the texture's main colour |
+| 10 | screen RAM, low nibble | its shade |
+| 11 | colour RAM | ceiling (rows 0–11) or floor (rows 12–23) |
 
-## Register map (protocol version 2)
+The horizon is on a character boundary, so colour RAM is set once at start-up and never written again. Screen RAM is written only when the tile type in a column changes. Ceiling and floor are bytes of $FF.
+
+**Double buffering.** Two complete displays, in VIC banks 1 ($4000) and 2 ($8000), each with its own screen RAM, bitmap and copy of the sprite frames. A raster interrupt at line 251 counts 50 Hz ticks. When a frame is ready, the same interrupt swaps the bank and applies the sprite shadow registers, so walls and sprites always change together.
+
+**Textures.** A texture is 32×32 texels at 2 bits each, stored as 64 pre-packed columns of 32 bytes. Column `u | d<<5` holds texel *u* in the byte's left half and texel *u+d* in its right half. The coprocessor gives each screen column *u* and *d* from two extra rays at the column's quarter points, so near walls show both texels and far walls show neighbouring ones. Three textures, in original art: stone, hull plates and a door. The map tile picks the texture and its colour pair.
+
+**Drawing a column.** Walls are symmetric about the horizon, so the C64 draws row pairs 47−i and 48+i together with unrolled code:
+
+```
+ldy h2              ; half wall height in row pairs, 0-127
+lda rowt_r,y        ; texel row for this row pair at this height
+tay
+lda (tcol),y        ; texel byte, top half
+sta bitmap+row,x
+sta bitmap+row+1,x
+lda (tcolf),y       ; same index in a vertically flipped copy: bottom half
+sta bitmap+row',x
+sta bitmap+row'+1,x
+```
+
+That's 39 cycles for 4 pixel rows. There are four copies: two buffers × two screen halves, because X (column × 8) can only reach half the width. Each call runs from the horizon outwards and stops at an `RTS` patched in at the wall's edge. Rows that were wall in this buffer last time but aren't now are cleared with the same code and an all-$FF column. A column whose distance, tile and texture coordinate are the same as in this buffer's last frame is skipped.
+
+The C64 looks up `h2` from the distance in two 256-byte tables. `rowt_r` is a 128-byte table per row pair (6 KB in all).
+
+**Game timing.** The game runs once per 50 Hz tick, catching up before each frame (at most 6 steps), so movement, doors and enemies keep real-time speed at any frame rate. The next cast overlaps the wait for the last frame to be shown.
+
+### Where the time goes
+
+Drawing a full-height column costs about 48 × 39 = 1,900 cycles in the unrolled code, which is 75,000 for a screen of walls. Per-column setup, clearing, the VIC's bad lines and the interrupt bring the measured worst case to about 100,000. The ways to go faster all change the look or move work off the C64:
+
+- **Texels 4 rows high** instead of 2: about 30% less drawing, chunkier walls.
+- **A narrower view**, for example 32 columns with a HUD at the side: 20% less.
+- **The coprocessor writes the bitmap** through DMA or a RAM expansion. That's how RAD Doom and the SuperCPU go fast, but it would take drawing away from the C64, which this project avoids.
+
+## Register map (protocol version 3)
 
 Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 
@@ -62,7 +108,7 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $08 | RW | Map address (16×16 map, index = y×16 + x) |
 | $09 | RW | Map data; a write stores the byte and moves to the next address |
 | $0D | R | Signature $A5 |
-| $0E | R | Protocol version (2) |
+| $0E | R | Protocol version (3) |
 | $0F | W | Command: $01 = cast and transform |
 | $0F | R | Status: bit 7 set while busy |
 | $10–$1F | W | How far doors 0–15 are open: 0 closed … 255 fully open |
@@ -72,6 +118,7 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $60–$67 | R | Object flags: bit 7 = in front of the camera; bit 6 = clear line of sight from the player |
 | $80–$CF | R | Per column: wall distance, low then high bytes (8.8 tiles) |
 | $D0–$F7 | R | Per column: map tile hit (bits 0–6); bit 7 set for a Y-facing side |
+| $100–$127 | R | ($DF00–$DF27, I/O2) Per column: texture coordinate. Bits 0–4: texel column *u* under the left half; bit 5: the right half shows *u*+1. *u* grows left to right as you look at a face, and a door's texture moves with the door |
 
 **Map tiles:**
 - 0: empty
@@ -86,15 +133,22 @@ A door sits in the middle of its tile and slides sideways as it opens.
 | Path | What it is |
 |---|---|
 | `core/` | The coprocessor's logic, portable C. The same file goes into VICE now and the RP2350 firmware later |
-| `tests/test_core.c` | Host tests for the core: doors, object transform, line of sight (`make test`) |
+| `tests/test_core.c` | Host tests for the core: doors, texture coordinates, object transform, line of sight (`make test`) |
 | `vice/` | VICE cartridge model (`copro_cart.c`) and `apply.sh`, which adds it to a VICE 3.10 source tree |
 | `c64/raycast.asm` | The game (64tass) |
-| `c64/gen_tables.py` | Builds the lookup tables, characters and drone sprite frames |
+| `c64/gen_tables.py` | Builds the lookup tables, textures (original placeholder art) and drone sprite frames |
 | `tools/vice_probe.py` | Runs the demo build in headless VICE through the remote monitor, times each frame and takes screenshots |
 
-**Memory:**
-- **VIC bank 0:** screen A at $0400, sprite frames at $3000, characters at $3800, screen B at $3C00.
-- **Code and tables:** from $4000.
+**Memory** (KERNAL and BASIC are switched out; the program loads as one 50 KB file from $0801 to $CFFF):
+
+| Address | Contents |
+|---|---|
+| $0801–$3FFF | Code and small tables (about 5 KB used) |
+| $4000 / $4400 / $4640 / $6000 | Bank 1: screen A, sprite frames, column code, bitmap A |
+| $7F40 | Texel rows for row pair 47 |
+| $8000 / $8400 / $8700 / $A000 | Bank 2: screen B, sprite frames, textures, bitmap B |
+| $C000 | Texel rows for row pairs 0–31 |
+| $E000 / $F800 | Flipped textures, texel rows 32–46. These load at $A000 and are copied up at start-up |
 
 ## Building
 
@@ -138,7 +192,7 @@ make run VICE=/path/to/vice-3.10/src/x64sc
 
 In VICE, map a keyset or the numeric keypad to port 2 under *Settings → Input devices → Joystick*.
 
-Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 2) at $de00".
+Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 3) at $de00".
 
 ### Demo build and measurements
 
@@ -154,6 +208,8 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 - **Sprite size:** enemies are 0.4 tiles tall and stop growing at 42 pixels, which they reach at about 2 tiles away. Bigger, closer enemies would need several sprites combined per enemy.
 - **Hiding behind walls:** a sprite is hidden or shown as a whole, depending on the wall in its centre column. It can't be partly hidden behind a wall edge.
 - **Enemies don't attack yet.** There is no player health or HUD.
+- **Very close walls:** the texel-row tables stop at a half height of 127 row pairs (about 0.47 tiles away). Nearer than that, the texture is slightly squashed vertically.
+- **Load size:** 50 KB, which loads slowly from a real 1541 without a fast loader or a packer.
 - **Map size:** maps are 16×16.
 
 ## Next steps
@@ -161,5 +217,5 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 - **Your theme:** walls, doors, enemy art, colours and name.
 - **Gameplay:** enemy attacks, player health and ammo, pickups, and a HUD on a raster split.
 - **Bigger maps and levels:** 64×64 maps with an object layer.
-- **More from the engine:** textured walls by tile type, push-walls, SID sound effects and music.
+- **More from the engine:** more textures, door frames on the walls beside doors, push-walls, SID sound effects and music.
 - **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.

@@ -1,37 +1,60 @@
 ; raycast.asm - C64 side of the coprocessor raycaster (64tass).
 ;
 ; The C64 owns the game: map, player, doors, enemies, movement, collision,
-; AI, projection and drawing. The coprocessor at $DE00 casts the 40 rays,
+; AI, projection and drawing. The coprocessor at $DE00 casts the rays,
 ; transforms the objects into screen space and checks line of sight.
 ;
 ; Joystick in port 2: up/down to walk, left/right to turn, fire to open a
 ; door in front of you or to shoot.
 ; Build with -D DEMO=1 to replay a scripted walk instead of reading the stick.
 ;
-; Memory: $0400 screen A, $3000 sprite frames, $3800 characters, $3c00
-; screen B (all in VIC bank 0), code and tables from $4000.
+; Display: multicolour bitmap, double-buffered in two VIC banks. The 3D view
+; is 40 columns x 96 row pairs (160 x 192 pixels); textures are 32 x 32.
+;
+; Memory (KERNAL and BASIC switched out):
+;   $0801-$3fff  code and small tables
+;   $4000 screen A, $4400 sprites A, $4640 column code, $6000 bitmap A,
+;   $7f40 texel rows for row pair 47
+;   $8000 screen B, $8400 sprites B, $8700 textures, $a000 bitmap B
+;   $c000 texel rows 0-31
+;   $e000 flipped textures, $f800 texel rows 32-46 (loaded at $a000, moved)
 
 COP       = $de00            ; coprocessor registers (see core/copro_core.h)
-SCREEN_A  = $0400
-SCREEN_B  = $3c00
-SPRITES   = $3000
-CHARSET   = $3800
+COP2      = $df00            ; more results in I/O2 (protocol 3)
+SCREEN_A  = $4000
+SCREEN_B  = $8000
+BITMAP_A  = $6000
+BITMAP_B  = $a000
+SPRITES_A = $4400
+SPRITES_B = $8400
+SPR_PTR0  = (SPRITES_A & $3fff) / 64
+CODE_COLS = $4640
+TEXTURES  = $8700
+FLIPPED   = $e000            ; the same textures upside down
+FLIP_PAGES = (FLIPPED - TEXTURES) >> 8
+ROWT_LO   = $c000            ; row pairs 0-31, 128 bytes each
+ROWT_HI   = $f800            ; row pairs 32-46
+HIGH_STASH = $a000           ; where $e000-$ff7f loads
+ROWT_47   = $7f40
 COLRAM    = $d800
 
 CEIL_COL  = 11               ; dark grey
 FLOOR_COL = 12               ; grey
-LIT_COL   = 14               ; light blue
-DARK_COL  = 6                ; blue
+ROWPAIRS  = 96
+HORIZON   = 48               ; first row pair below the horizon
+HALF      = 48               ; row pairs above (and below) the horizon
+UNIT      = 22               ; bytes of column code per pair of row pairs
+MAXTICKS  = 6                ; game steps caught up per drawn frame, at most
 
-TURN      = 3                ; angle units per frame (256 = full turn)
+TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
 OMARGIN   = $40              ; enemies keep 0.25 tiles
 NOBJ      = 6                ; enemies
 NDOORS    = 16
-ESPEED    = 4                ; enemy step per axis per frame (1/256 tiles)
-DETOUR    = 40               ; frames an enemy keeps going round an obstacle
+ESPEED    = 4                ; enemy step per axis per tick (1/256 tiles)
+DETOUR    = 40               ; ticks an enemy keeps going round an obstacle
 DOOR_STEP = 6                ; door opens in about 0.85 s (Wolf3D: 0.9 s)
-DOOR_HOLD = 214              ; frames a door stays open (Wolf3D: 300 tics, 4.3 s)
+DOOR_HOLD = 214              ; ticks a door stays open (Wolf3D: 300 tics, 4.3 s)
 FIRE      = $10
 
 ST_DEAD   = 0                ; enemy states
@@ -52,18 +75,19 @@ dx        = $16              ; 16-bit signed step
 dy        = $18
 nx        = $1a              ; candidate position
 probe     = $1c
-showing   = $1d              ; 0: screen A on display, 1: screen B
+back      = $1d              ; buffer being drawn: 0 = A, 1 = B
 joy       = $1e
 mang      = $1f
-vec_lit   = $20              ; column routines for the back buffer
-vec_dark  = $22
-vec_dlit  = $24
-vec_ddark = $26
-frames    = $28              ; 16-bit count of frames drawn
+h2        = $20              ; column: half wall height in row pairs (0-127)
+tcol      = $21              ; column: texture column (32 bytes)
+tcolf     = $4b              ; and the same column, flipped
+cbase     = $23              ; column code for this buffer and screen half
+jv        = $25              ; entry into the column code
+pp        = $27              ; exit: where the rts goes
 demo_ptr  = $2a              ; DEMO builds: scripted joystick input
 demo_left = $2c
 oldjoy    = $2d
-flash     = $2e              ; frames left of the shot flash
+flash     = $2e              ; ticks left of the shot flash
 t2        = $2f
 idx       = $30
 stp       = $31              ; 16-bit enemy step
@@ -74,10 +98,29 @@ save_x    = $36
 k         = $37
 dlo       = $38
 dhi       = $39
+ticks     = $3a              ; 50 Hz, counted by the raster interrupt
+done      = $3b              ; ticks the game has caught up with
+flip_req  = $3c              ; set: show buffer 'back' at the next interrupt,
+                             ; which then makes the other one the back
+col       = $3d
+bcol      = $3e              ; col + 40 * back: per-buffer column state
+sfrom     = $3f
+sto       = $40
+saveop    = $41
+hc        = $42              ; half height on screen, 0-48
+frames    = $45              ; 16-bit count of frames drawn
+irq_a     = $47
+irq_x     = $48
+irq_y     = $49
+steps     = $4a
 
         .weak
 DEMO      = 0
         .endweak
+
+; Address of the texel-row table for row pair r (0-47).
+rowt    .function r
+        .endf r < 32 ? ROWT_LO + r * 128 : (r < 47 ? ROWT_HI + (r - 32) * 128 : ROWT_47)
 
 ; --------------------------------------------------------------------------
 
@@ -89,35 +132,60 @@ DEMO      = 0
 basic_end
         .word 0
 
-        * = SPRITES
-        .include "sprites.inc"
-        .cerror * > CHARSET, "sprite frames overlap the character set"
-
-        * = CHARSET
-        .include "chars.inc"
-
-        * = $4000
-
 start   sei
         lda #0
         sta $d020
         sta $dc02            ; CIA1 port A all inputs: plain joystick reads
 
-        lda COP+$0d          ; coprocessor present, protocol 2 or later?
+        lda COP+$0d          ; coprocessor present, protocol 3 or later?
         cmp #$a5
         bne nocop
         lda COP+$0e
-        cmp #2
+        cmp #3
         bcs found
 nocop   ldx #0
 -       lda msg_nocop,x
         beq *
-        sta SCREEN_A,x
+        sta $0400,x
         inx
         bne -
 
-found   ldx #0               ; both screens blank, colour RAM: ceiling on
--       lda #0               ; rows 0-12, floor on rows 13-24
+found   lda #$7f             ; no CIA interrupts
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #$35             ; RAM everywhere but I/O
+        sta $01
+
+        ldx #0               ; flipped textures and texel rows 32-46 up to
+        ldy #32              ; $e000 (32 pages; the vectors are set after)
+mv_src  lda HIGH_STASH,x
+mv_dst  sta FLIPPED,x
+        inx
+        bne mv_src
+        inc mv_src + 2
+        inc mv_dst + 2
+        dey
+        bne mv_src
+
+        ldx #0               ; sprite frames into bank B too
+-       lda SPRITES_A,x
+        sta SPRITES_B,x
+        lda SPRITES_A+$100,x
+        sta SPRITES_B+$100,x
+        lda SPRITES_A+$140,x
+        sta SPRITES_B+$140,x
+        inx
+        bne -
+
+        ldx #0               ; both bitmaps all ceiling/floor ($ff), both
+-       lda #$ff             ; screens all black, colour RAM: ceiling on rows
+        .for p := 0, p < $1f00, p += $100
+        sta BITMAP_A+p,x
+        sta BITMAP_B+p,x
+        .next
+        lda #0
         sta SCREEN_A,x
         sta SCREEN_A+$100,x
         sta SCREEN_A+$200,x
@@ -126,37 +194,66 @@ found   ldx #0               ; both screens blank, colour RAM: ceiling on
         sta SCREEN_B+$100,x
         sta SCREEN_B+$200,x
         sta SCREEN_B+$2e8,x
-        lda #FLOOR_COL
-        sta COLRAM+$200,x
-        sta COLRAM+$2e8,x
-        lda #CEIL_COL
-        sta COLRAM,x
-        sta COLRAM+$100,x
         inx
         bne -
-        ldx #7
--       sta COLRAM+$200,x    ; cells 512-519 finish row 12
+        ldx #0               ; 0-11, floor on rows 12-23, black on row 24
+-       lda #CEIL_COL
+        sta COLRAM,x
+        sta COLRAM+$e0,x
+        lda #FLOOR_COL
+        sta COLRAM+$1e0,x
+        sta COLRAM+$2c0,x
+        inx
+        bne -
+        lda #$ff
+-       sta BITMAP_A+$1f00,x
+        sta BITMAP_B+$1f00,x
+        inx
+        cpx #$40
+        bne -
+        ldx #79              ; nothing drawn yet in either buffer
+-       lda #0
+        sta old_hc,x
+        sta old_col,x
+        lda #$ff             ; no tile byte is $ff
+        sta old_tile,x
         dex
         bpl -
-
-        lda #CEIL_COL
-        sta $d021
-        lda #FLOOR_COL
-        sta $d022
-        lda #LIT_COL
-        sta $d023
-        lda #DARK_COL
-        sta $d024
-        lda #$5b             ; extended colour mode, screen on
-        sta $d011
-        lda #$08
-        sta $d016
-        lda #$1e             ; screen $0400, characters $3800
-        sta $d018
+        ldx #$c0             ; row 24 of the colour RAM stays black
         lda #0
+-       sta COLRAM+$3c0-$c0,x
+        inx
+        bne -
+
+        lda #<irq
+        sta $fffe
+        lda #>irq
+        sta $ffff
+        lda #<nmi
+        sta $fffa
+        lda #>nmi
+        sta $fffb
+
+        lda #0
+        sta $d021
         sta $d015            ; sprites off until the first frame
         sta $d01b            ; sprites in front of the walls
         sta $d01c            ; single-colour sprites
+        lda #$3b             ; bitmap mode, screen on, raster bit 8 clear
+        sta $d011
+        lda #$18             ; multicolour
+        sta $d016
+        lda #$08             ; screen at +$0000, bitmap at +$2000
+        sta $d018
+        lda $dd00            ; show bank A ($4000)
+        and #$fc
+        ora #2
+        sta $dd00
+        lda #251             ; raster interrupt at the bottom of the screen
+        sta $d012
+        lda #1
+        sta $d01a
+        sta $d019
 
         lda #0               ; send the map and find the doors
         sta COP+$08
@@ -210,34 +307,62 @@ found   ldx #0               ; both screens blank, colour RAM: ceiling on
         sta posy+1
         lda #0
         sta angle
-        sta showing
         sta frames
         sta frames+1
         sta demo_left
         sta nvis
         sta flash
         sta sh_en
+        sta ticks
+        sta flip_req
+        lda #1               ; A is on display: draw into B first
+        sta back
         lda #$ff
+        sta done             ; one game step before the first frame
         sta oldjoy
         lda #<demo_script
         sta demo_ptr
         lda #>demo_script
         sta demo_ptr+1
-        jsr target_b
+        cli
 
+; The game runs at 50 steps a second whatever the frame rate: before each
+; frame it catches up with the ticks counted by the raster interrupt.
 mainloop
-        jsr input
+        lda ticks
+        sec
+        sbc done
+        beq mainloop         ; drawing faster than 50 Hz: wait for a tick
+frame_start
+        cmp #MAXTICKS+1
+        bcc +
+        lda #MAXTICKS
++       sta steps
+        lda ticks
+        sta done
+-       jsr input
         jsr doors_update
         jsr enemies_update
+        dec steps
+        bne -
+steps_done
         jsr send
         lda #$01             ; cast and transform
         sta COP+$0f
 -       bit COP+$0f          ; wait while busy
         bmi -
+-       lda flip_req         ; last frame still waiting to be shown?
+        bne -
         jsr draw
+draw_done
         jsr sprites
-        jsr flip
-        jmp mainloop
+frame_done
+        lda #1               ; show it at the bottom of the screen; the game
+        sta flip_req         ; and the next cast go on meanwhile
+        inc frames
+        bne +
+        inc frames+1
++       jmp mainloop
 
 ; Everything the coprocessor needs for this frame.
 send    lda posx
@@ -275,35 +400,228 @@ send    lda posx
         rts
 
 ; --------------------------------------------------------------------------
-; Walls: distance -> half wall height via table, then an unrolled column.
+; Raster interrupt at line 251: count a tick, and if a frame is ready show
+; it and move the sprites at the same moment.
+
+irq     sta irq_a
+        stx irq_x
+        sty irq_y
+        inc ticks
+        lda flip_req
+        beq irq_flash
+        lda $dd00            ; bank: A = %10, B = %01
+        and #$fc
+        ldx back
+        ora bank_bits,x
+        sta $dd00
+        ldx #7
+-       lda sh_ptr,x
+        sta SCREEN_A+$3f8,x
+        sta SCREEN_B+$3f8,x
+        txa
+        asl a
+        tay
+        lda sh_x,x
+        sta $d000,y
+        lda sh_y,x
+        sta $d001,y
+        lda sh_col,x
+        sta $d027,x
+        dex
+        bpl -
+        lda sh_msb
+        sta $d010
+        lda sh_xexp
+        sta $d01d
+        lda sh_yexp
+        sta $d017
+        lda sh_en
+        sta $d015
+        lda back
+        eor #1
+        sta back
+        lda #0
+        sta flip_req
+irq_flash
+        lda flash            ; muzzle flash in the border
+        beq +
+        dec flash
+        bne +
+        lda #0
+        sta $d020
++       lda #$ff
+        sta $d019
+        lda irq_a
+        ldx irq_x
+        ldy irq_y
+nmi     rti
+
+bank_bits .byte 2, 1
+
+; --------------------------------------------------------------------------
+; Walls. For each column: distance -> half height (table), tile -> texture
+; and colours (tables), texture coordinate -> texture column. A column the
+; coprocessor reports exactly as this buffer last showed it is skipped.
+; Otherwise the wall is drawn outwards from the horizon, and rows that were
+; wall in this buffer last time and are now ceiling or floor are cleared.
 
 draw    ldx #39
-column  lda COP+$a8,x        ; distance high byte
-        sta t
-        lda COP+$80,x
-        jsr halfh_of
-        tay                  ; Y = half height, 0-100
+dr_col  stx col
+        txa
+        ldy back
+        beq +
+        clc
+        adc #40
++       tay
+        sty bcol
+        lda COP+$80,x        ; same as last time in this buffer?
+        cmp old_dlo,y
+        bne dr_new
+        lda COP+$a8,x
+        cmp old_dhi,y
+        bne dr_new
         lda COP+$d0,x
+        cmp old_tile,y
+        bne dr_new
+        lda COP2,x
+        cmp old_tex,y
+        bne dr_new
+        jmp dc_next
+dr_new  lda COP+$80,x
+        sta old_dlo,y
+        lda COP+$a8,x
+        sta old_dhi,y
         sta t
-        and #$60
-        cmp #$40
-        beq isdoor
-        bit t
+        lda COP2,x
+        sta old_tex,y
+        lda COP+$d0,x
+        sta old_tile,y
+        tay                  ; tile | side: colours for this buffer's cells
+        lda scr_col,y
+        ldy bcol
+        cmp old_col,y
+        beq +
+        sta old_col,y
+        jsr colour_column
+        ldx col
++       lda COP+$80,x        ; distance -> h2
+        jsr h2_of
+        sta h2
+        cmp #HALF+1
+        bcc +
+        lda #HALF
++       sta hc
+
+        ldy COP+$d0,x        ; texture column, and its flipped twin
+        lda tex_page,y
+        sta t
+        lda COP2,x           ; u | next << 5
+        and #63
+        tay
+        lda slot_lo,y
+        sta tcol
+        sta tcolf
+        lda slot_hi,y
+        clc
+        adc t
+        sta tcol+1
+        adc #FLIP_PAGES
+        sta tcolf+1
+
+        lda back             ; column code for this buffer and screen half
+        asl a
+        cpx #20
+        bcc +
+        ora #1
++       tay
+        lda code_lo,y
+        sta cbase
+        lda code_hi,y
+        sta cbase+1
+        lda colx8,x
+        tax                  ; X = byte offset of the column in its half
+
+        lda #0               ; wall: pairs 0 .. hc-1 out from the horizon
+        sta sfrom
+        lda hc
+        sta sto
+        jsr span
+        ldy bcol             ; it was taller: back to ceiling and floor
+        lda hc
+        cmp old_hc,y
+        bcs +
+        sta sfrom
+        lda old_hc,y
+        sta sto
+        lda #<ff_column
+        sta tcol
+        sta tcolf
+        lda #>ff_column
+        sta tcol+1
+        sta tcolf+1
+        jsr span
+        ldy bcol
++       lda hc
+        sta old_hc,y
+
+dc_next ldx col
+        dex
         bmi +
-        jmp (vec_lit)
-+       jmp (vec_dark)
-isdoor  bit t
-        bmi +
-        jmp (vec_dlit)
-+       jmp (vec_ddark)
-nextcol dex
-        bpl column
+        jmp dr_col
++       rts
+
+; Run the column code from pair sfrom up to (not including) sto, by
+; putting an rts at sto for the call. X = column offset, kept.
+span    lda sfrom
+        cmp sto
+        bcs sp_none
+        ldy sto
+        lda cbase
+        clc
+        adc mul_lo,y
+        sta pp
+        lda cbase+1
+        adc mul_hi,y
+        sta pp+1
+        ldy #0
+        lda (pp),y
+        sta saveop
+        lda #$60             ; rts
+        sta (pp),y
+        ldy sfrom
+        lda cbase
+        clc
+        adc mul_lo,y
+        sta jv
+        lda cbase+1
+        adc mul_hi,y
+        sta jv+1
+        jsr sp_go
+        ldy #0
+        lda saveop
+        sta (pp),y
+sp_none rts
+sp_go   jmp (jv)
+
+; A = colours (main << 4 | shade) for the 24 cells of column col.
+colour_column
+        ldx col
+        ldy back
+        bne +
+        .for r := 0, r < 24, r += 1
+        sta SCREEN_A + r*40,x
+        .next
+        rts
++
+        .for r := 0, r < 24, r += 1
+        sta SCREEN_B + r*40,x
+        .next
         rts
 
-; Distance (A = low byte, t = high byte, 8.8 tiles) -> A = half height.
+; Distance (A = low byte, t = high byte, 8.8 tiles) -> A = h2.
 ; Under 4 tiles in 1/64-tile steps, then 1/16-tile steps up to 16 tiles.
 halfh_of
-        ldy t
+h2_of   ldy t
         cpy #4
         bcs +
         lsr t
@@ -329,22 +647,17 @@ halfh_of
         lda far_tab,y
         rts
 
-drawcol .macro screen, rows
-        .for r := 0, r < 25, r += 1
-        lda \rows + r*101,y
-        sta \screen + r*40,x
+code_lo .byte <col_a_l, <col_a_r, <col_b_l, <col_b_r
+code_hi .byte >col_a_l, >col_a_r, >col_b_l, >col_b_r
+colx8   .for c := 0, c < 40, c += 1
+        .byte (c % 20) * 8
         .next
-        jmp nextcol
-        .endm
-
-draw_lit_a    #drawcol SCREEN_A, rows_lit
-draw_dark_a   #drawcol SCREEN_A, rows_dark
-draw_dlit_a   #drawcol SCREEN_A, rows_door_lit
-draw_ddark_a  #drawcol SCREEN_A, rows_door_dark
-draw_lit_b    #drawcol SCREEN_B, rows_lit
-draw_dark_b   #drawcol SCREEN_B, rows_dark
-draw_dlit_b   #drawcol SCREEN_B, rows_door_lit
-draw_ddark_b  #drawcol SCREEN_B, rows_door_dark
+mul_lo  .for i := 0, i <= HALF, i += 1
+        .byte <(i * UNIT)
+        .next
+mul_hi  .for i := 0, i <= HALF, i += 1
+        .byte >(i * UNIT)
+        .next
 
 ; --------------------------------------------------------------------------
 ; Objects -> hardware sprites. The coprocessor gave screen X, depth and
@@ -512,15 +825,15 @@ spr_assign
         sta sh_yexp
 +       lda spr_frame,y
         clc
-        adc #SPRITES/64
+        adc #SPR_PTR0
         sta sh_ptr,x
-        lda frames           ; hover: bob by a pixel or two
+        lda ticks            ; hover: bob by a pixel or two
         clc
         adc idx
         adc idx
         and #31
         sta t
-        lda #151             ; centred on the horizon (raster 51 + 100)
+        lda #147             ; centred on the horizon (raster 51 + 96)
         sec
         sbc spr_hh,y
         ldy t
@@ -548,82 +861,6 @@ spr_skip
         ldx k
         inx
         jmp spr_assign
-
-; Show the screen just drawn at the bottom of the frame, draw the other
-; next, and move the sprites at the same moment.
-flip
--       lda $d012
-        cmp #251
-        bne -
-        inc frames
-        bne +
-        inc frames+1
-+       lda showing
-        eor #1
-        sta showing
-        beq +
-        lda #$fe             ; screen $3c00
-        sta $d018
-        ldx #7
--       lda sh_ptr,x
-        sta SCREEN_B+$3f8,x
-        dex
-        bpl -
-        jsr target_a
-        jmp flip_spr
-+       lda #$1e             ; screen $0400
-        sta $d018
-        ldx #7
--       lda sh_ptr,x
-        sta SCREEN_A+$3f8,x
-        dex
-        bpl -
-        jsr target_b
-flip_spr
-        ldx #7
--       txa
-        asl a
-        tay
-        lda sh_x,x
-        sta $d000,y
-        lda sh_y,x
-        sta $d001,y
-        lda sh_col,x
-        sta $d027,x
-        dex
-        bpl -
-        lda sh_msb
-        sta $d010
-        lda sh_xexp
-        sta $d01d
-        lda sh_yexp
-        sta $d017
-        lda sh_en
-        sta $d015
-        lda flash            ; muzzle flash in the border
-        beq +
-        dec flash
-        bne +
-        lda #0
-        sta $d020
-+       rts
-
-target_a
-        ldx #7
--       lda vecs_a,x
-        sta vec_lit,x
-        dex
-        bpl -
-        rts
-target_b
-        ldx #7
--       lda vecs_b,x
-        sta vec_lit,x
-        dex
-        bpl -
-        rts
-vecs_a  .word draw_lit_a, draw_dark_a, draw_dlit_a, draw_ddark_a
-vecs_b  .word draw_lit_b, draw_dark_b, draw_dlit_b, draw_ddark_b
 
 ; --------------------------------------------------------------------------
 ; Input, movement and collision: all on the C64.
@@ -1267,7 +1504,7 @@ demo_script                  ; east, south, west, open the door, go through,
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor (protocol 2) at $de00", 0
+        .text "no coprocessor (protocol 3) at $de00", 0
         .enc "none"
 
 ; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
@@ -1333,3 +1570,65 @@ sh_en       .fill 1
 sh_msb      .fill 1
 sh_xexp     .fill 1
 sh_yexp     .fill 1
+old_hc      .fill 80         ; per buffer and column: half height drawn,
+old_col     .fill 80         ; the colours in its screen RAM,
+old_dlo     .fill 80         ; and what the coprocessor said for it
+old_dhi     .fill 80
+old_tile    .fill 80
+old_tex     .fill 80
+
+        .cerror * > SCREEN_A, "code runs into screen A"
+
+; --------------------------------------------------------------------------
+; Column code: one block per buffer and screen half (X = column * 8 within
+; the half). Unit i draws row pairs 47 - i and 48 + i: it looks up the
+; texel row for this height once, then loads the texel byte from the
+; texture column and from its flipped twin, and writes each to both pixel
+; rows of its row pair. 39 cycles for 4 pixel rows.
+
+bmrow   .function bm, r
+        .endf bm + (r >> 2) * 320 + (r & 3) * 2
+
+colcode .macro bm
+        .for i := 0, i < HALF, i += 1
+        ldy h2
+        lda rowt(HALF - 1 - i),y
+        tay
+        lda (tcol),y
+        sta bmrow(\bm, HALF - 1 - i),x
+        sta bmrow(\bm, HALF - 1 - i) + 1,x
+        lda (tcolf),y
+        sta bmrow(\bm, HALF + i),x
+        sta bmrow(\bm, HALF + i) + 1,x
+        .next
+        rts
+        .endm
+
+        * = SPRITES_A
+        .include "sprites.inc"
+        .cerror * > CODE_COLS, "sprite frames overlap the column code"
+
+        * = CODE_COLS
+col_a_l #colcode BITMAP_A
+col_a_r #colcode BITMAP_A + 160
+col_b_l #colcode BITMAP_B
+col_b_r #colcode BITMAP_B + 160
+        .cerror col_a_r - col_a_l != HALF * UNIT + 1, "column code is not UNIT bytes a unit"
+        .cerror * > BITMAP_A, "column code overlaps bitmap A"
+
+        * = ROWT_47
+        .include "rowt_47.inc"
+
+        * = TEXTURES
+        .include "textures.inc"
+        .cerror tex_door != TEXTURES + $1000 || ff_column != TEXTURES + $1800, "texture layout"
+        .cerror * > BITMAP_B, "textures overlap bitmap B"
+
+        * = HIGH_STASH
+        .include "high.inc"
+        .cerror * != HIGH_STASH + 3 * $800 + 15 * 128, "high block layout"
+        .cerror * > HIGH_STASH + $1f80, "high block runs into the vectors"
+
+        * = ROWT_LO
+        .include "rowt_lo.inc"
+        .cerror * != ROWT_LO + 32 * 128, "texel rows 0-31"

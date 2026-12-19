@@ -2,5 +2,7 @@
 *.lst
 c64/tables.inc
 c64/sprites.inc
-c64/chars.inc
+c64/textures.inc
+c64/rowt_*.inc
+c64/high.inc
 tests/test_core

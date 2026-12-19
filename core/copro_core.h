@@ -3,10 +3,11 @@
  *
  * The same file is built into the VICE cartridge model and (later) the
  * RP2350 firmware. It knows nothing about bus timing: the host calls
- * copro_write() / copro_read() with the low 8 bits of an I/O1 address
- * ($DE00-$DEFF) and copro_run() when a command byte arrives.
+ * copro_write() / copro_read() with a 9-bit register number, 0-255 for
+ * I/O1 ($DE00-$DEFF) and 256-511 for I/O2 ($DF00-$DFFF), and copro_run()
+ * when a command byte arrives.
  *
- * Register map (offsets from $DE00), protocol version 2:
+ * Register map (offsets from $DE00), protocol version 3:
  *
  *   $00-$01  W   player X, 8.8 fixed point, in map tiles (lo, hi)
  *   $02-$03  W   player Y, 8.8 fixed point
@@ -31,6 +32,11 @@
  *   $A8-$CF  R   per column: distance, high byte
  *   $D0-$F7  R   per column: bits 0-6 map tile hit, bit 7 Y-facing side
  *
+ *   $100-$127 R  ($DF00-$DF27) per column: texture coordinate.
+ *                bits 0-4: u, the texel column (0-31) under the column's
+ *                left half; bit 5: the right half shows texel u+1 (else u).
+ *                u grows from left to right as you look at a face.
+ *
  * Map tiles: 0 empty, $01-$3F wall, $40-$4F door 0-15 with its face on
  * the tile's X middle (you pass through it east-west), $50-$5F door 0-15
  * with its face on the Y middle (pass north-south). An opening door
@@ -42,7 +48,7 @@
 #include <stdint.h>
 
 #define COPRO_SIGNATURE   0xA5
-#define COPRO_VERSION     0x02
+#define COPRO_VERSION     0x03
 #define COPRO_COLUMNS     40
 #define COPRO_MAP_W       16
 #define COPRO_MAP_H       16
@@ -68,6 +74,7 @@
 #define COPRO_RES_DISTLO  0x80
 #define COPRO_RES_DISTHI  0xA8
 #define COPRO_RES_TILE    0xD0
+#define COPRO_RES_TEXCOL  0x100  /* I/O2 */
 
 #define COPRO_CMD_CAST    0x01
 
@@ -75,7 +82,7 @@
 #define COPRO_TILE_DOORY  0x50   /* $50-$5F */
 
 typedef struct copro_s {
-    uint8_t regs[256];      /* what the C64 sees at $DE00-$DEFF */
+    uint8_t regs[512];      /* what the C64 sees at $DE00-$DFFF */
     uint8_t map[COPRO_MAP_W * COPRO_MAP_H];
     uint8_t map_addr;
 } copro_t;
@@ -83,8 +90,8 @@ typedef struct copro_s {
 void    copro_reset(copro_t *c);
 /* Returns the command byte if the write started a command, else 0.
    The host then calls copro_run() (at once in VICE; on core 1 on the RP2350). */
-uint8_t copro_write(copro_t *c, uint8_t reg, uint8_t value);
-uint8_t copro_read(copro_t *c, uint8_t reg, int busy);
+uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value);
+uint8_t copro_read(copro_t *c, uint16_t reg, int busy);
 void    copro_run(copro_t *c, uint8_t cmd);
 
 #endif

@@ -16,6 +16,8 @@ static int tile(int col) { return copro_read(&c, 0xD0 + col, 0); }
 static int objx(int i) { return (short)(copro_read(&c, 0x40 + i, 0) | copro_read(&c, 0x48 + i, 0) << 8); }
 static float objd(int i) { return (copro_read(&c, 0x50 + i, 0) | copro_read(&c, 0x58 + i, 0) << 8) / 256.0f; }
 static int objf(int i) { return copro_read(&c, 0x60 + i, 0); }
+static int texu(int col) { return copro_read(&c, COPRO_RES_TEXCOL + col, 0) & 31; }
+static int texd(int col) { return copro_read(&c, COPRO_RES_TEXCOL + col, 0) >> 5; }
 static void cast(void) { copro_run(&c, copro_write(&c, COPRO_REG_CMD, COPRO_CMD_CAST)); }
 
 int main(void)
@@ -44,6 +46,13 @@ int main(void)
     copro_write(&c, COPRO_REG_DOORS, 255);
     cast();
     CHECK(dist(20) > 5.4f && dist(20) < 5.6f, "open door dist %.3f", dist(20));
+
+    /* Texture: the wall at x = 8 is hit at y = 2.5 in the middle of the
+       screen, u = 16 of 32, and u grows to the right. Near the edge of the
+       view a column spans more than one texel, so the right half shows u+1. */
+    CHECK(texu(20) >= 16 && texu(20) <= 17, "u at centre %d", texu(20));
+    CHECK(texu(22) > texu(20), "u grows to the right: %d %d", texu(20), texu(22));
+    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 3, "version");
 
     /* Half open: the door slides to the high-Y side, so the right of the
        screen (rays heading +Y) still sees it and the left sees through. */
@@ -74,6 +83,30 @@ int main(void)
     copro_write(&c, COPRO_REG_DOORS, 255);
     cast();
     CHECK(objf(0) & 0x40, "sight through open door");
+
+    /* Facing south (+Y) at the wall y = 15: screen right is -X, and u still
+       grows to the right. Close to a wall a column is under one texel. */
+    copro_write(&c, COPRO_REG_NOBJ, 0);
+    copro_write(&c, COPRO_REG_ANGLE, 64);
+    set88(COPRO_REG_POSY, 12.5f);
+    cast();
+    CHECK(texu(25) > texu(20), "south face, u grows to the right: %d %d", texu(20), texu(25));
+    set88(COPRO_REG_POSX, 2.5f);
+    set88(COPRO_REG_POSY, 14.6f);
+    cast();
+    CHECK(!texd(20), "close up: one texel per column");
+    CHECK(texu(21) >= texu(20), "close up: u %d %d", texu(20), texu(21));
+
+    /* Doors: the panel's texture moves with the door. */
+    set88(COPRO_REG_POSY, 2.5f);
+    copro_write(&c, COPRO_REG_ANGLE, 0);
+    copro_write(&c, COPRO_REG_DOORS, 0);
+    cast();
+    const int closed_u = texu(22);
+    copro_write(&c, COPRO_REG_DOORS, 64);
+    cast();
+    CHECK((tile(22) & 0x7F) == 0x40, "quarter open door still hit");
+    CHECK(texu(22) < closed_u, "door texture slides: %d -> %d", closed_u, texu(22));
 
     printf(failures ? "%d failure(s)\n" : "all core tests passed\n", failures);
     return failures != 0;

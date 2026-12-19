@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the DEMO build in headless VICE and measure it through the remote monitor.
 
-Times one pass of the main loop (cast + draw + flip) with the monitor's
-stopwatch at intervals along the demo walk, and saves a screenshot at each.
+Times one frame (game steps, cast, draw, sprites; then the wait for the
+flip) with the monitor's stopwatch at intervals along the demo walk, and
+saves a screenshot at each.
 
 usage: tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst OUTDIR
 """
@@ -20,8 +21,8 @@ for line in open(lst):
     m = re.match(r"\.([0-9a-f]{4})\s+(\w+)\s*$", line)
     if m:
         labels[m.group(2)] = int(m.group(1), 16)
-mainloop, flip = labels.get("mainloop"), labels.get("flip")
-assert mainloop, "mainloop not found in listing"
+mainloop, flip = labels.get("frame_start"), labels.get("frame_done")
+assert mainloop and flip, "frame_start / frame_done not found in listing"
 
 vice = subprocess.Popen(
     [x64sc, "-default", "-sounddev", "dummy", "-copro",
@@ -60,7 +61,7 @@ hit_mainloop()                             # program has started
 frame_cycles = []
 works = []
 for step in range(9):
-    # work = top of loop to the start of flip (excludes waiting for vblank)
+    # work = frame start to frame done (excludes waiting for the flip)
     cmd("enable 2")
     cmd("sw reset")
     hit_mainloop()                 # stops at flip
@@ -89,7 +90,7 @@ for step in range(9):
 sock.sendall(b"quit\n")
 time.sleep(0.5)
 vice.kill()
-print(f"work per frame (cast wait + draw + input): min {min(works)}, max {max(works)} cycles")
+print(f"work per frame (game steps + cast wait + draw + sprites): min {min(works)}, max {max(works)} cycles")
 good = [c for c in frame_cycles if c]
 if good:
     avg = sum(good) / len(good)

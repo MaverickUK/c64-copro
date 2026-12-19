@@ -19,7 +19,7 @@ void copro_reset(copro_t *c)
     memset(c, 0, sizeof(*c));
 }
 
-uint8_t copro_write(copro_t *c, uint8_t reg, uint8_t value)
+uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value)
 {
     switch (reg) {
         case COPRO_REG_MAPADDR:
@@ -38,7 +38,7 @@ uint8_t copro_write(copro_t *c, uint8_t reg, uint8_t value)
     }
 }
 
-uint8_t copro_read(copro_t *c, uint8_t reg, int busy)
+uint8_t copro_read(copro_t *c, uint16_t reg, int busy)
 {
     switch (reg) {
         case COPRO_REG_MAPADDR: return c->map_addr;
@@ -46,7 +46,7 @@ uint8_t copro_read(copro_t *c, uint8_t reg, int busy)
         case COPRO_REG_SIG:     return COPRO_SIGNATURE;
         case COPRO_REG_VERSION: return COPRO_VERSION;
         case COPRO_REG_CMD:     return busy ? 0x80 : 0x00;
-        default:                return c->regs[reg];
+        default:                return c->regs[reg & 0x1FF];
     }
 }
 
@@ -79,65 +79,113 @@ static void put16(copro_t *c, int lo, int hi, int slot, int value)
     c->regs[hi + slot] = (uint8_t)(value >> 8);
 }
 
-/* Classic grid DDA, one ray per screen column, with sliding doors. */
+typedef struct hit_s {
+    float dist;     /* perpendicular distance in tiles */
+    int tile;       /* map tile hit */
+    int side;       /* 0: X face (crossed moving along X), 1: Y face */
+    float u;        /* 0..1 across the face, growing left to right on screen */
+} hit_t;
+
+/* Classic grid DDA for one ray, with sliding doors. */
+static hit_t ray(const copro_t *c, float px, float py, float rx, float ry)
+{
+    int mx = (int)px, my = (int)py;
+    const float ddx = rx == 0.0f ? 1e30f : fabsf(1.0f / rx);
+    const float ddy = ry == 0.0f ? 1e30f : fabsf(1.0f / ry);
+    int stepx, stepy;
+    float sdx, sdy;
+    hit_t h = { 64.0f, 1, 0, 0.0f };
+
+    if (rx < 0) { stepx = -1; sdx = (px - mx) * ddx; }
+    else        { stepx =  1; sdx = (mx + 1.0f - px) * ddx; }
+    if (ry < 0) { stepy = -1; sdy = (py - my) * ddy; }
+    else        { stepy =  1; sdy = (my + 1.0f - py) * ddy; }
+
+    for (int steps = 0; steps < 64; steps++) {
+        float tin;
+        int side;
+        if (sdx < sdy) { tin = sdx; sdx += ddx; mx += stepx; side = 0; }
+        else           { tin = sdy; sdy += ddy; my += stepy; side = 1; }
+        const int tile = map_at(c, mx, my);
+        if (!tile) {
+            continue;
+        }
+        if (!is_door(tile)) {
+            h.dist = tin;
+            h.tile = tile;
+            h.side = side;
+            /* Where along the face: Y for an X face, X for a Y face. */
+            h.u = side == 0 ? py + tin * ry - my : px + tin * rx - mx;
+            break;
+        }
+        /* Door: a plane through the middle of the tile. The ray hits it
+           if it crosses the plane before leaving the tile, at a point
+           the door still covers. */
+        {
+            const float tout = sdx < sdy ? sdx : sdy;
+            const int xface = tile < COPRO_TILE_DOORY;
+            const float open = door_open(c, tile);
+            float tmid, along;
+            if (xface) {
+                if (rx == 0.0f) continue;
+                tmid = (mx + 0.5f - px) / rx;
+                along = py + tmid * ry - my;
+            } else {
+                if (ry == 0.0f) continue;
+                tmid = (my + 0.5f - py) / ry;
+                along = px + tmid * rx - mx;
+            }
+            if (tmid >= tin && tmid < tout && along >= open) {
+                h.dist = tmid;
+                h.tile = tile;
+                h.side = xface ? 0 : 1;
+                h.u = along - open;     /* the panel slides with the door */
+                break;
+            }
+        }
+    }
+    /* Screen right is (-diry, dirx). Looking at an X face along +X the
+       right is +Y, so u = y grows to the right; looking along -X it is
+       mirrored. For a Y face, looking along +Y the right is -X. */
+    if ((h.side == 0 && rx < 0) || (h.side == 1 && ry > 0)) {
+        h.u = 1.0f - h.u;
+    }
+    if (h.u < 0.0f) h.u = 0.0f;
+    if (h.u > 0.9999f) h.u = 0.9999f;
+    return h;
+}
+
+/* One ray per screen column for the geometry, plus two at the column's
+   quarter points for the texture: a column is 4 multicolour pixels, two
+   texels of 2 pixels each. */
 static void cast(copro_t *c, float px, float py,
                  float dirx, float diry, float planex, float planey)
 {
     for (int col = 0; col < COPRO_COLUMNS; col++) {
-        const float camx = 2.0f * (col + 0.5f) / COPRO_COLUMNS - 1.0f;
-        const float rx = dirx + planex * camx, ry = diry + planey * camx;
-        int mx = (int)px, my = (int)py;
-        const float ddx = rx == 0.0f ? 1e30f : fabsf(1.0f / rx);
-        const float ddy = ry == 0.0f ? 1e30f : fabsf(1.0f / ry);
-        int stepx, stepy, side = 0, tile = 1;
-        float sdx, sdy, dist = 64.0f;
-
-        if (rx < 0) { stepx = -1; sdx = (px - mx) * ddx; }
-        else        { stepx =  1; sdx = (mx + 1.0f - px) * ddx; }
-        if (ry < 0) { stepy = -1; sdy = (py - my) * ddy; }
-        else        { stepy =  1; sdy = (my + 1.0f - py) * ddy; }
-
-        for (int steps = 0; steps < 64; steps++) {
-            float tin;
-            if (sdx < sdy) { tin = sdx; sdx += ddx; mx += stepx; side = 0; }
-            else           { tin = sdy; sdy += ddy; my += stepy; side = 1; }
-            tile = map_at(c, mx, my);
-            if (!tile) {
-                continue;
-            }
-            if (!is_door(tile)) {
-                dist = tin;
-                break;
-            }
-            /* Door: a plane through the middle of the tile. The ray hits it
-               if it crosses the plane before leaving the tile, at a point
-               the door still covers. */
-            {
-                const float tout = sdx < sdy ? sdx : sdy;
-                const int xface = tile < COPRO_TILE_DOORY;
-                float tmid, along;
-                if (xface) {
-                    if (rx == 0.0f) continue;
-                    tmid = (mx + 0.5f - px) / rx;
-                    along = py + tmid * ry - my;
-                } else {
-                    if (ry == 0.0f) continue;
-                    tmid = (my + 0.5f - py) / ry;
-                    along = px + tmid * rx - mx;
-                }
-                if (tmid >= tin && tmid < tout && along >= door_open(c, tile)) {
-                    dist = tmid;
-                    side = xface ? 0 : 1;
-                    break;
-                }
-            }
+        hit_t h[3];
+        for (int i = 0; i < 3; i++) {
+            const float camx = 2.0f * (col + 0.25f + 0.25f * i) / COPRO_COLUMNS - 1.0f;
+            h[i] = ray(c, px, py, dirx + planex * camx, diry + planey * camx);
         }
+        const hit_t *m = &h[1], *l = &h[0], *r = &h[2];
 
-        int d = (int)(dist * 256.0f + 0.5f);
+        int d = (int)(m->dist * 256.0f + 0.5f);
         if (d < 1) d = 1;
         if (d > 0xFFFF) d = 0xFFFF;
         put16(c, COPRO_RES_DISTLO, COPRO_RES_DISTHI, col, d);
-        c->regs[COPRO_RES_TILE + col] = (uint8_t)((tile & 0x7F) | (side << 7));
+        c->regs[COPRO_RES_TILE + col] = (uint8_t)((m->tile & 0x7F) | (m->side << 7));
+
+        /* Texel under each half. If a half sees another face, use the
+           centre ray's face for both. */
+        int ul = (int)(m->u * 32.0f), next = 0;
+        if (l->tile == m->tile && l->side == m->side) {
+            ul = (int)(l->u * 32.0f);
+        }
+        if (r->tile == l->tile && r->side == l->side && r->tile == m->tile && r->side == m->side) {
+            const int step = ((int)(r->u * 32.0f) - ul) & 31;
+            next = step >= 1 && step < 16;
+        }
+        c->regs[COPRO_RES_TEXCOL + col] = (uint8_t)((ul & 31) | (next << 5));
     }
 }
 
