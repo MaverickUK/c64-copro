@@ -12,10 +12,10 @@
 ; is 40 columns x 96 row pairs (160 x 192 pixels); textures are 32 x 32.
 ;
 ; Memory (KERNAL and BASIC switched out):
-;   $0801-$3fff  code and small tables
-;   $4000 screen A, $4400 sprites A, $4800 column code, $6000 bitmap A,
+;   $0801-$27ff  code and small tables, $2800 textures
+;   $4000 screen A, $4400 sprites A, $4b40 column code, $6000 bitmap A,
 ;   $7f40 texel rows for row pair 47
-;   $8000 screen B, $8400 sprites B, $8800 textures, $a000 bitmap B
+;   $8000 screen B, $8400 sprites B, $a000 bitmap B
 ;   $c000 texel rows 0-31
 ;   $e000 flipped textures, $f800 texel rows 32-46 (loaded at $a000, moved)
 
@@ -28,8 +28,8 @@ BITMAP_B  = $a000
 SPRITES_A = $4400
 SPRITES_B = $8400
 SPR_PTR0  = (SPRITES_A & $3fff) / 64
-CODE_COLS = $4800
-TEXTURES  = $8800
+CODE_COLS = $4b40
+TEXTURES  = $2800            ; below the code's limit; 6 KB
 FLIPPED   = $e000            ; the same textures upside down
 FLIP_PAGES = (FLIPPED - TEXTURES) >> 8
 ROWT_LO   = $c000            ; row pairs 0-31, 128 bytes each
@@ -48,6 +48,8 @@ MAXTICKS  = 6                ; game steps caught up per drawn frame, at most
 BAR_LINE  = 51 + 192         ; raster line where the status bar starts
 TOP_LINE  = 16               ; raster line where sprites come back on
 MAXVIS    = 4                ; cyborgs drawn at once: two sprites each
+NSLOTS    = 29               ; sprite frames: see gen_tables.py
+WALK_SLOT = 15               ; first walking frame
 
 TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
@@ -193,7 +195,7 @@ mv_dst  sta FLIPPED,x
         bne mv_src
 
         ldx #0               ; sprite frames into bank B too
--       .for p := 0, p < $400, p += $100
+-       .for p := 0, p < NSLOTS * 64, p += $100
         lda SPRITES_A+p,x
         sta SPRITES_B+p,x
         .next
@@ -330,6 +332,7 @@ new_game
         sta obj_detour,x
         sta obj_atk,x
         sta obj_fire,x
+        sta obj_walk,x
         dex
         bpl -
 
@@ -923,15 +926,27 @@ spr_assign
         sta sh_yexp
 +       lda spr_frame,y
         asl a
+        sta t                ; 2 * figure
         clc
         adc #SPR_PTR0+1
-        sta sh_ptr,x
-        adc #1
-        sta sh_ptr+1,x
+        sta sh_ptr,x         ; top half
         lda spr_ty,y         ; feet on the floor line
         sta sh_y,x
         lda spr_by,y
         sta sh_y+1,x
+        ldy idx              ; bottom half: legs in this step of the walk
+        lda vis_obj,y
+        tay
+        lda obj_walk,y
+        lsr a
+        lsr a
+        lsr a
+        and #3
+        tay
+        lda t
+        clc
+        adc walk_ptr,y
+        sta sh_ptr+1,x
         ldy idx              ; colour from the enemy's state
         lda vis_obj,y
         tay
@@ -1517,6 +1532,7 @@ en_try_x
         sta obj_xl,x
         lda nx+1
         sta obj_xh,x
+        inc obj_walk,x       ; one step further through the walk
         lda #0               ; moved
         rts
 
@@ -1543,6 +1559,7 @@ en_try_y
         sta obj_yl,x
         lda nx+1
         sta obj_yh,x
+        inc obj_walk,x       ; one step further through the walk
         lda #0               ; moved
         rts
 
@@ -1908,6 +1925,8 @@ state_col .byte 0, 3, 2, 7   ; dead, idle (cyan), chase (red), dying
 dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
 bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
 pair_tab  .byte 3, 12, 48, 192
+; Bottom-half frame by walk phase: stand, left leg up, stand, right leg up.
+walk_ptr  .byte SPR_PTR0+2, SPR_PTR0+WALK_SLOT, SPR_PTR0+2, SPR_PTR0+WALK_SLOT+1
 
         .include "tables.inc"
 
@@ -1927,6 +1946,7 @@ obj_detour  .fill NOBJ
 obj_detaxis .fill NOBJ
 obj_atk     .fill NOBJ       ; ticks until it may shoot
 obj_fire    .fill NOBJ       ; ticks of muzzle flash left
+obj_walk    .fill NOBJ       ; counts moves: bits 3-4 are the walk phase
 hud_buf     .fill 40
 vis_obj     .fill 8
 vis_dlo     .fill 8
@@ -1951,7 +1971,7 @@ old_dhi     .fill 80
 old_tile    .fill 80
 old_tex     .fill 80
 
-        .cerror * > SCREEN_A, "code runs into screen A"
+        .cerror * > TEXTURES, "code runs into the textures"
 
 ; --------------------------------------------------------------------------
 ; Column code: one block per buffer and screen half (X = column * 8 within
@@ -1980,6 +2000,7 @@ colcode .macro bm
 
         * = SPRITES_A
         .include "sprites.inc"
+        .cerror * != SPRITES_A + NSLOTS * 64, "NSLOTS"
         .cerror * > CODE_COLS, "sprite frames overlap the column code"
 
         * = CODE_COLS
@@ -1996,7 +2017,7 @@ col_b_r #colcode BITMAP_B + 160
         * = TEXTURES
         .include "textures.inc"
         .cerror tex_door != TEXTURES + $1000, "texture layout"
-        .cerror * > BITMAP_B, "textures overlap bitmap B"
+        .cerror * > SCREEN_A, "textures run into screen A"
 
         * = HIGH_STASH
         .include "high.inc"

@@ -26,7 +26,7 @@ half needs texel-row tables.
 
 Outputs (next to the first argument, tables.inc):
     tables.inc    small tables, included with the code
-    textures.inc  three textures ($8800)
+    textures.inc  three textures ($2800)
     high.inc      the flipped textures ($e000) and texel rows for row
                   pairs 32-46 ($f800); loaded at $a000 and copied up
     rowt_lo.inc   texel-row tables for row pairs 0-31 ($c000)
@@ -98,7 +98,7 @@ def door(x, y):
 
 
 TEXTURES = [("stone", stone), ("panel", panel), ("door", door)]
-TEX_BASE = 0x8800                                  # 2 KB each
+TEX_BASE = 0x2800                                  # 2 KB each
 
 
 def packed(tex, flip=False):
@@ -163,10 +163,11 @@ def rowt(r):
 # 10 accent = the sprite's own colour, which shows its state, 11 black =
 # $d026). A cyborg is two sprites stacked, so it can be up to 42 rows tall,
 # or 84 with the VIC's expansion. It stands on the floor: 0.75 of a wall.
-# Sprite slots: 0 blank, then per figure f: 1 + 2f top, 2 + 2f bottom.
+# Sprite slots: see sprite_frames().
 CYB_HEIGHT = 0.75
+WALK_SLOT = 1 + 2 * 7                              # first walking frame
 
-def shape(u, v):
+def shape(u, v, pose=0):
     au = abs(u)
     if v < 0.15 and au < 0.32:                       # head
         if 0.05 < v < 0.10:
@@ -188,15 +189,19 @@ def shape(u, v):
         return 3                                     # hand
     if 0.50 <= v < 0.56 and au < 0.50:
         return 3                                     # belt
-    if 0.56 <= v < 0.95 and 0.17 < au < 0.50:        # legs
-        return 2 if 0.72 < v < 0.76 else 1           # knee lights
-    if 0.95 <= v <= 1.0 and 0.17 < au < 0.60:
+    # Legs. Walking (pose 1: left leg lifted, pose 2: right): the lifted
+    # leg is bent, so it ends higher and its knee light rides up with it.
+    lift = 0.07 if (pose == 1 and u < 0) or (pose == 2 and u > 0) else 0.0
+    if 0.56 <= v < 0.95 - lift and 0.17 < au < 0.50:
+        return 2 if 0.72 - lift < v < 0.76 - lift else 1
+    if 0.95 - lift <= v <= 1.0 - lift and 0.17 < au < 0.60:
         return 3                                     # boots
     return 0
 
 
-def figure(h, w):
-    return [[shape((x + 0.5) / w * 2 - 1, (y + 0.5) / h) for x in range(w)] for y in range(h)]
+def figure(h, w, pose=0):
+    return [[shape((x + 0.5) / w * 2 - 1, (y + 0.5) / h, pose) for x in range(w)]
+            for y in range(h)]
 
 
 FIGS = [10, 14, 19, 24, 30, 36, 42]
@@ -219,17 +224,24 @@ def mc_rows(rows, w):
 
 
 def sprite_frames():
-    blank = [0] * 64
-    data = blank[:]
-    for h in FIGS:
-        g = figure(h, width(h))
+    """Slot 0 blank; per figure f: 1 + 2f top, 2 + 2f bottom standing;
+    then 15 + 2f and 16 + 2f the bottom with the left or right leg lifted.
+    Only the legs move, and they are always in the bottom sprite."""
+    def halves(g, w):
         bottom = g[-21:]
-        top = g[:-21] if h > 21 else []
-        rows_t = [[0] * width(h)] * (21 - len(top)) + top
-        rows_b = [[0] * width(h)] * (21 - len(bottom)) + bottom
-        data += mc_rows(rows_t, width(h)) + [0]
-        data += mc_rows(rows_b, width(h)) + [0]
-    return data
+        top = g[:-21] if len(g) > 21 else []
+        blank = [[0] * w]
+        return (mc_rows(blank * (21 - len(top)) + top, w) + [0],
+                mc_rows(blank * (21 - len(bottom)) + bottom, w) + [0])
+    data = [0] * 64
+    walk = []
+    for h in FIGS:
+        w = width(h)
+        top, bottom = halves(figure(h, w), w)
+        data += top + bottom
+        for pose in (1, 2):
+            walk += halves(figure(h, w, pose), w)[1]
+    return data + walk
 
 
 def pick(h2):

@@ -15,7 +15,7 @@ Screenshots are from VICE with the emulated cartridge, running the scripted demo
 
 - **Texture-mapped walls** in multicolour bitmap mode: 32×32 textures, a texture and colour pair per tile type, and darker colours on Y-facing sides.
 - **Sliding doors.** Fire opens the door in front of you. A door opens in about 0.85 s, stays open for 4.3 s, closes, and reopens if anything is standing in it.
-- **Enemies: cyborgs** (original placeholder art), standing on the floor. Each is two multicolour hardware sprites stacked, so it can be up to 84 pixels tall, drawn from seven pre-drawn sizes plus the VIC-II's 2× expansion. Light grey armour and black joints are shared colours; the accent colour (visor, power core, shoulders, knees, arm cannon) shows the state: cyan idle, red hunting, yellow firing. Up to four are drawn at once, nearest first, and a cyborg is hidden when a wall is nearer at its centre. A raster interrupt at the status bar points every sprite at a blank frame, so close cyborgs don't cover it.
+- **Enemies: cyborgs** (original placeholder art), standing on the floor. Each is two multicolour hardware sprites stacked, so it can be up to 84 pixels tall, drawn from seven pre-drawn sizes plus the VIC-II's 2× expansion. They walk: the bottom sprite steps through stand, left leg up, stand, right leg up as a cyborg actually moves (a new pose every 8 steps, about 0.16 s), and stands still when it stops. Light grey armour and black joints are shared colours; the accent colour (visor, power core, shoulders, knees, arm cannon) shows the state: cyan idle, red hunting, yellow firing. Up to four are drawn at once, nearest first, and a cyborg is hidden when a wall is nearer at its centre. A raster interrupt at the status bar points every sprite at a blank frame, so close cyborgs don't cover it.
 - **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors.
 - **Combat.** Fire shoots the nearest enemy under the crosshair, using one round of ammo; each cyborg destroyed gives 4 more. Cyborgs shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s. Nearer cyborgs hit more often and harder. A cyborg flashes yellow when it fires, and the border flashes red when you're hit.
 - **Status bar** in the bottom character row: health, ammo and cyborgs left, drawn in a small 3×5 font. "Destroyed" at 0 health, "sector clear" when every cyborg is down; fire starts a new game.
@@ -44,7 +44,7 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Send and cast | about 1,800 |
 | Drawing a frame while moving | 56,000–100,000, depending on wall height |
 | Drawing a frame standing still (every column unchanged) | 2,800 |
-| Average frame along the demo walk | 87,000 (4.4 PAL frames, **11.3 fps**) |
+| Average frame along the demo walk | 88,000 (4.5 PAL frames, **11.2 fps**) |
 
 Drawing is all C64 work, and it dominates. The coprocessor can't speed it up without drawing for the C64 (see "Where the time goes").
 
@@ -147,10 +147,11 @@ Character row 24 of both bitmaps is the status bar. It's redrawn into both only 
 
 | Address | Contents |
 |---|---|
-| $0801–$3FFF | Code and small tables (about 5 KB used) |
-| $4000 / $4400 / $4800 / $6000 | Bank 1: screen A, sprite frames, column code, bitmap A |
+| $0801–$27FF | Code and small tables (about 7 KB used) |
+| $2800 | Wall textures (6 KB) |
+| $4000 / $4400 / $4B40 / $6000 | Bank 1: screen A, 29 sprite frames, column code, bitmap A |
 | $7F40 | Texel rows for row pair 47 |
-| $8000 / $8400 / $8800 / $A000 | Bank 2: screen B, sprite frames, textures, bitmap B |
+| $8000 / $8400 / $A000 | Bank 2: screen B, sprite frames, bitmap B |
 | $C000 | Texel rows for row pairs 0–31 |
 | $E000 / $F800 | Flipped textures, texel rows 32–46. These load at $A000 and are copied up at start-up |
 
@@ -209,7 +210,7 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 
 ## Known limits
 
-- **Sprites:** a cyborg stops growing at 84 pixels, which it reaches about 2 tiles away, and at most four are drawn at once (the VIC-II has eight sprites). No walking animation yet: one pose per size.
+- **Sprites:** a cyborg stops growing at 84 pixels, which it reaches about 2 tiles away, and at most four are drawn at once (the VIC-II has eight sprites).
 - **Hiding behind walls:** a sprite is hidden or shown as a whole, depending on the wall in its centre column. It can't be partly hidden behind a wall edge.
 - **One level, no pickups.** Ammo comes only from destroyed cyborgs, and health doesn't come back.
 - **No sound yet.**
