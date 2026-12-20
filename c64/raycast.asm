@@ -395,6 +395,7 @@ new_game
         sta gstate
         lda #1
         sta hud_dirty
+        jsr sound_init       ; the music starts with each game
         cli
 
 ; The game runs at 50 steps a second whatever the frame rate: before each
@@ -501,6 +502,7 @@ irq     sta irq_a
         dex
         bpl -
         inc ticks
+        jsr sound_tick
         lda flip_req
         beq irq_flash
         lda $dd00            ; bank: A = %10, B = %01
@@ -1225,10 +1227,14 @@ use_or_shoot
 
 ; Hit scan: the nearest enemy on screen that covers the centre of the view.
 ; The list is sorted nearest first.
-shoot   lda ammo             ; out of ammo: nothing happens
+shoot   lda ammo             ; out of ammo: just a click
         bne +
+        lda #SFX_EMPTY
+        sta sfx_req
         rts
 +       dec ammo
+        lda #SFX_SHOT
+        sta sfx_req
         lda #GUN_TICKS
         sta gun_anim
         lda #1
@@ -1279,6 +1285,8 @@ shot_hit
         tay
         lda #ST_DYING
         sta obj_state,y
+        lda #SFX_DIE
+        sta sfx_req
         lda #24
         sta obj_timer,y
         lda ammo             ; pick up its ammo
@@ -1344,6 +1352,8 @@ dr_open cmp #D_OPEN
         jmp dr_next
 +       lda #D_CLOSING
         sta door_state,x
+        lda #SFX_DOOR
+        sta sfx_req
         jmp dr_next
 dr_close
         jsr door_occupied
@@ -1405,6 +1415,8 @@ open_door
         beq +
         lda #D_OPENING
         sta door_state,x
+        lda #SFX_DOOR
+        sta sfx_req
 +       rts
 
 ; --------------------------------------------------------------------------
@@ -1702,6 +1714,8 @@ at_done rts
         sta t
         lda #8
         sta obj_fire,x
+        lda #SFX_ZAP
+        sta sfx_req
         jsr rand             ; next shot in 0.8-2.1 s
         and #63
         clc
@@ -1720,6 +1734,8 @@ at_done rts
 
 ; A = damage to the player.
 damage  sta t
+        lda #SFX_HURT
+        sta sfx_req
         lda #2               ; red flash in the border
         sta $d020
         lda #6
@@ -2042,6 +2058,8 @@ old_dhi     .fill 80
 old_tile    .fill 80
 old_tex     .fill 80
 
+        .include "sound.asm"
+        .include "sound.inc"
         .cerror * > TEXTURES, "code runs into the textures"
 
 ; --------------------------------------------------------------------------

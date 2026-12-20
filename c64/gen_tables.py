@@ -270,6 +270,66 @@ def gun_frames():
     return out
 
 
+# -------------------------------------------------------------------- sound
+# SID frequencies (PAL) for note values 1-95: value = octave * 12 + semitone,
+# C = 0. The tune is original: A minor, 8 bars of 16 steps.
+PAL_CLOCK = 985248
+NAMES = {"C": 0, "C#": 1, "D": 2, "D#": 3, "E": 4, "F": 5, "F#": 6, "G": 7,
+         "G#": 8, "A": 9, "A#": 10, "B": 11}
+
+
+def note_value(n):
+    return int(n[-1]) * 12 + NAMES[n[:-1]]
+
+
+def sid_freq(v):
+    hz = 440 * 2 ** ((v - note_value("A4")) / 12)
+    return min(0xFFFF, round(hz * 16777216 / PAL_CLOCK))
+
+
+def bass_bar(root, last=None):
+    """Driving 16ths: root, root, rest, root, octave up, rest, root, rest,
+    twice; 'last' replaces the final step (a lead-in to the next bar)."""
+    r, o = root, root[:-1] + str(int(root[-1]) + 1)
+    bar = [r, r, ".", r, o, ".", r, "."] * 2
+    if last:
+        bar[14] = last
+    return bar
+
+
+LEAD = """
+A4 - - - C5 - - - E5 - - - D5 - C5 -
+B4 - - - G4 - - - B4 - - - . . . .
+A4 - - - C5 - - - F5 - - - E5 - D5 -
+E5 - - - - - - - G#4 - - - . . . .
+A5 - - - G5 - - - E5 - - - D5 - E5 -
+C5 - - - B4 - - - G4 - - - B4 - - -
+A4 - - - C5 - - - D5 - - - E5 - F5 -
+E5 - - - - - - - - - - - . . . .
+""".split()
+
+BASS = (bass_bar("A2") + bass_bar("G2") + bass_bar("F2") + bass_bar("E2", "G#2")
+        + bass_bar("A2") + bass_bar("G2") + bass_bar("F2") + bass_bar("E2", "G#2"))
+
+
+def stream(steps):
+    """0 hold, $80 rest, else a note value; $ff loops."""
+    out = []
+    for x in steps:
+        out.append(0 if x == "-" else 0x80 if x == "." else note_value(x))
+    return out + [0xFF]
+
+
+def sound_inc():
+    assert len(LEAD) == len(BASS) == 128
+    f = [sid_freq(v) for v in range(96)]
+    s = byte_lines("freq_lo", [x & 255 for x in f], "SID frequency by note value")
+    s += byte_lines("freq_hi", [x >> 8 for x in f])
+    s += byte_lines("mus_bass", stream(BASS), "voice 1")
+    s += byte_lines("mus_lead", stream(LEAD), "voice 2")
+    return s
+
+
 # -------------------------------------------------------------------- write
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "tables.inc"
@@ -310,6 +370,9 @@ def main():
 
     g = head + byte_lines("gun_frames", gun_frames(), "3 frames x (left, right) sprites")
     open(os.path.join(d, "gun.inc"), "w").write("\n".join(g) + "\n")
+
+    m = head + sound_inc()
+    open(os.path.join(d, "sound.inc"), "w").write("\n".join(m) + "\n")
 
 
 

@@ -6,3 +6,4 @@ c64/rowt_*.inc
 c64/high.inc
 tests/test_core
 c64/gun.inc
+c64/sound.inc

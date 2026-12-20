@@ -5,21 +5,23 @@ A maths coprocessor cartridge for the Commodore 64, and a first-person game engi
 <p>
 <img src="docs/corridor.png" width="24%" alt="Stone corridor with hull-plate walls on the right">
 <img src="docs/door.png" width="24%" alt="A sliding door with hazard stripes, half open">
-<img src="docs/cyborg.png" width="24%" alt="A cyborg in a stone corridor">
+<img src="docs/cyborg.png" width="24%" alt="Firing the gun at a cyborg in a stone corridor">
 <img src="docs/cyborg-close.png" width="24%" alt="One cyborg half hidden behind a green pillar, another close up">
 </p>
 
-Screenshots are from VICE with the emulated cartridge, running the scripted demo build, except the last, a scene set up from the monitor to show a cyborg cut off at a pillar's edge. [`docs/preview.mp4`](docs/preview.mp4) is an 18-second video of the demo.
+Screenshots are from VICE with the emulated cartridge, running the scripted demo build, except the last, a scene set up from the monitor to show a cyborg cut off at a pillar's edge. [`docs/preview.mp4`](docs/preview.mp4) is an 18-second video of the demo, with its sound.
 
 ## What's in it
 
 - **Texture-mapped walls** in multicolour bitmap mode: 32×32 textures, a texture and colour pair per tile type, and darker colours on Y-facing sides.
 - **Sliding doors.** Fire opens the door in front of you. A door opens in about 0.85 s, stays open for 4.3 s, closes, and reopens if anything is standing in it.
-- **Enemies: cyborgs** (original placeholder art), standing on the floor. Each is two multicolour hardware sprites stacked, so it can be up to 84 pixels tall. The coprocessor draws each cyborg's sprite image every frame at its exact size, and leaves out every pixel column where a wall or door is nearer, so a cyborg half behind a wall edge or a closing door is cut off cleanly. The C64 copies the images into sprite memory (126 bytes each) and places the sprites. Above 42 pixels the image is drawn at half resolution and the VIC-II's 2× expansion doubles it. They walk: the C64 picks the pose (stand, left leg up, stand, right leg up) as a cyborg actually moves, a new pose every 8 steps (about 0.16 s), and they stand still when they stop. Light grey armour and black joints are shared colours; the accent colour (visor, power core, shoulders, knees, arm cannon) shows the state: cyan idle, red hunting, yellow firing. Up to four are drawn at once, nearest first. They stop coming nearer at 2 tiles, so they keep their full size on screen. A raster interrupt at the status bar points every sprite at a blank frame, so close cyborgs don't cover it.
+- **Enemies: cyborgs** (original placeholder art), standing on the floor. Each is two multicolour hardware sprites stacked, so it can be up to 84 pixels tall. The coprocessor draws each cyborg's sprite image every frame at its exact size, and leaves out every pixel column where a wall or door is nearer, so a cyborg half behind a wall edge or a closing door is cut off cleanly. The C64 copies the images into sprite memory (126 bytes each) and places the sprites. Above 42 pixels the image is drawn at half resolution and the VIC-II's 2× expansion doubles it. They walk: the C64 picks the pose (stand, left leg up, stand, right leg up) as a cyborg actually moves, a new pose every 8 steps (about 0.16 s), and they stand still when they stop. Light grey armour and black joints are shared colours; the accent colour (visor, power core, shoulders, knees, arm cannon) shows the state: cyan idle, red hunting, yellow firing. Up to three are drawn at once, nearest first (sprites 2–7). They stop coming nearer at 2 tiles, so they keep their full size on screen. A raster interrupt at the status bar points every sprite at a blank frame, so close cyborgs don't cover it.
 - **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors.
+- **Your gun** (original placeholder art): sprites 0 and 1 side by side, Y-expanded, so it is 48×42 pixels in square 2×2 blocks, in front of everything. Firing kicks it down with a yellow muzzle flash for 3 ticks, then a recoil frame; it bobs from side to side as you walk. It's hidden when you're destroyed.
+- **Sound** on the SID, all of it run from the 50 Hz raster interrupt. Voices 1 and 2 play a looping original tune in A minor (sawtooth bass in 16ths, pulse-wave lead with a sweeping pulse width). Voice 3 plays the effects: your shot (noise), an empty click, a cyborg's zap, getting hit, a cyborg destroyed and a door. A more important effect cuts in over a less important one. The game asks for an effect by writing one byte; the interrupt does the rest.
 - **Combat.** Fire shoots the nearest enemy under the crosshair, unless a wall is in the way, using one round of ammo; each cyborg destroyed gives 4 more. Cyborgs shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s. Nearer cyborgs hit more often and harder. A cyborg flashes yellow when it fires, and the border flashes red when you're hit.
 - **Status bar** in the bottom character row: health, ammo and cyborgs left, drawn in a small 3×5 font. "Destroyed" at 0 health, "sector clear" when every cyborg is down; fire starts a new game.
-- **About 11 fps** on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
+- **About 11 fps** (10.7 along the demo walk) on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
 
 The flat-shaded character-mode version, which ran at 50 fps, is tagged `charmode-v2`.
 
@@ -45,7 +47,8 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Drawing a frame while moving | 56,000–100,000, depending on wall height |
 | Drawing a frame standing still (every column unchanged) | 2,800 |
 | Copying the cyborg images | about 1,800 per cyborg on screen |
-| Average frame along the demo walk | 86,000 (4.4 PAL frames, **11.4 fps**) |
+| Music and effects (in the interrupt) | about 150–300 per tick |
+| Average frame along the demo walk | 92,000 (4.7 PAL frames, **10.7 fps**) |
 
 Drawing is all C64 work, and it dominates. The coprocessor can't speed it up without drawing for the C64 (see "Where the time goes").
 
@@ -147,6 +150,7 @@ A door sits in the middle of its tile and slides sideways as it opens.
 | `tests/test_core.c` | Host tests for the core: doors, texture coordinates, object transform, line of sight (`make test`) |
 | `vice/` | VICE cartridge model (`copro_cart.c`) and `apply.sh`, which adds it to a VICE 3.10 source tree |
 | `c64/raycast.asm` | The game (64tass) |
+| `c64/sound.asm` | SID music and effects driver |
 | `c64/gen_tables.py` | Builds the lookup tables and textures |
 | `tools/vice_probe.py` | Runs the demo build in headless VICE through the remote monitor, times each frame and takes screenshots |
 
@@ -156,11 +160,11 @@ Character row 24 of both bitmaps is the status bar. It's redrawn into both only 
 
 | Address | Contents |
 |---|---|
-| $0801–$27FF | Code and small tables (about 7 KB used) |
+| $0801–$27FF | Code, small tables, sound driver and music (about 7.4 KB used; nearly full) |
 | $2800 | Wall textures (6 KB) |
-| $4000 / $4400 / $4640 / $6000 | Bank 1: screen A, 9 sprite slots (one blank, two per cyborg), column code, bitmap A |
+| $4000 / $4400 / $4640 / $5800 / $6000 | Bank 1: screen A, 7 sprite slots (one blank, two per cyborg), column code, gun frames, bitmap A |
 | $7F40 | Texel rows for row pair 47 |
-| $8000 / $8400 / $A000 | Bank 2: screen B, 9 sprite slots, bitmap B |
+| $8000 / $8400 / $8800 / $A000 | Bank 2: screen B, 7 sprite slots, gun frames (copied at start-up; the VIC sees the character ROM at $9000–$9FFF), bitmap B |
 | $C000 | Texel rows for row pairs 0–31 |
 | $E000 / $F800 | Flipped textures, texel rows 32–46. These load at $A000 and are copied up at start-up |
 
@@ -219,9 +223,9 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 
 ## Known limits
 
-- **Sprites:** a cyborg stops growing at 84 pixels, which it reaches about 2 tiles away, and at most four are drawn at once (the VIC-II has eight sprites). Above 42 pixels tall the image has half the resolution, because it uses the VIC-II's 2× expansion. Clipping against walls is to the nearest multicolour sprite pixel (2 screen pixels, 4 when expanded), and cyborgs don't hide each other.
+- **Sprites:** a cyborg stops growing at 84 pixels, which it reaches about 2 tiles away, and at most three are drawn at once (the VIC-II has eight sprites, and the gun uses two). Above 42 pixels tall the image has half the resolution, because it uses the VIC-II's 2× expansion. Clipping against walls is to the nearest multicolour sprite pixel (2 screen pixels, 4 when expanded), and cyborgs don't hide each other.
 - **One level, no pickups.** Ammo comes only from destroyed cyborgs, and health doesn't come back.
-- **No sound yet.**
+- **Sound:** effects share one voice, so a new one can cut off the last. No filter yet.
 - **Very close walls:** the texel-row tables stop at a half height of 127 row pairs (about 0.47 tiles away). Nearer than that, the texture is slightly squashed vertically.
 - **Load size:** 50 KB, which loads slowly from a real 1541 without a fast loader or a packer.
 - **Map size:** maps are 16×16.
@@ -229,8 +233,8 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 ## Next steps
 
 - **Your theme:** walls, doors, enemy art, colours and name.
-- **Sound:** SID effects for shots, hits, doors and cyborgs, and music.
+- **Music:** more patterns, a title tune, and a music on/off key.
 - **Gameplay:** health and ammo pickups, an exit, more enemy types.
 - **Bigger maps and levels:** 64×64 maps with an object layer.
-- **More from the engine:** more textures, door frames on the walls beside doors, push-walls, SID sound effects and music.
+- **More from the engine:** more textures, door frames on the walls beside doors, push-walls, a sprite multiplexer for more cyborgs at once.
 - **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.
