@@ -7,3 +7,11 @@ c64/high.inc
 tests/test_core
 c64/gun.inc
 c64/sound.inc
+docs/hardware/kicad/fab/
+docs/hardware/kicad/*.kicad_prl
+docs/hardware/kicad/*-backups/
+docs/hardware/kicad/fp-info-cache
+docs/hardware/kicad/*.dsn
+docs/hardware/kicad/*.net.xml
+docs/hardware/kicad/*.lck
+__pycache__/

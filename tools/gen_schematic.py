@@ -108,14 +108,14 @@ BOXES = [
 ]
 
 # Two-terminal parts: (ref, kind, value, x, y, net 1, net 2).
-# A diode's net 1 is its anode.
+# A diode's net 1 is its anode; a polarised capacitor's (CP) is its + lead.
 TWO = (
     [(f"R{i + 1}", "R", "33R", 1010, 130 + 36 * i, D[i], BD[i])
      for i in range(8)]
     + [("R9", "R", "10k", 1010, 490, "C64_PHI2", "GND"),
        ("D1", "D", "1N5817", 1010, 580, "+5V", "VSYS"),
-       ("C5", "C", "10u", 1010, 640, "+5V", "GND"),
-       ("C6", "C", "10u", 1010, 700, "+3V3", "GND"),
+       ("C5", "CP", "10u", 1010, 640, "+5V", "GND"),
+       ("C6", "CP", "10u", 1010, 700, "+3V3", "GND"),
        ("R10", "R", "4k7", 110, 800, "IRQ_OUT", "Q1_B"),
        ("R11", "R", "10k", 110, 836, "Q1_B", "GND"),
        ("R12", "R", "4k7", 110, 965, "RST_OUT", "Q2_B"),
@@ -237,7 +237,9 @@ def draw_two(svg, ref, kind, value, x, y, n1, n2):
     if kind == "R":
         svg.add(f'<rect x="{a + 24}" y="{y - 6}" width="36" height="12" '
                 f'class="box"/>')
-    elif kind == "C":
+    elif kind in ("C", "CP"):
+        if kind == "CP":
+            svg.text(a + 31, y - 4, "+", "val", "middle")
         svg.line(a + 24, y, a + 38, y)
         svg.line(a + 46, y, a + 60, y)
         svg.line(a + 38, y - 9, a + 38, y + 9, "plate")

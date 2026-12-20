@@ -784,6 +784,7 @@ text { font-family: Helvetica, Arial, sans-serif; font-size: 11px; fill: #222; }
 <text x="1098" y="584" class="net pwr" text-anchor="start">VSYS</text>
 <line x1="1010" y1="640" x2="1034" y2="640" class="w"/>
 <line x1="1070" y1="640" x2="1094" y2="640" class="w"/>
+<text x="1041" y="636" class="val" text-anchor="middle">+</text>
 <line x1="1034" y1="640" x2="1048" y2="640" class="w"/>
 <line x1="1056" y1="640" x2="1070" y2="640" class="w"/>
 <line x1="1048" y1="631" x2="1048" y2="649" class="plate"/>
@@ -793,6 +794,7 @@ text { font-family: Helvetica, Arial, sans-serif; font-size: 11px; fill: #222; }
 <text x="1098" y="644" class="net pwr" text-anchor="start">GND</text>
 <line x1="1010" y1="700" x2="1034" y2="700" class="w"/>
 <line x1="1070" y1="700" x2="1094" y2="700" class="w"/>
+<text x="1041" y="696" class="val" text-anchor="middle">+</text>
 <line x1="1034" y1="700" x2="1048" y2="700" class="w"/>
 <line x1="1056" y1="700" x2="1070" y2="700" class="w"/>
 <line x1="1048" y1="691" x2="1048" y2="709" class="plate"/>
