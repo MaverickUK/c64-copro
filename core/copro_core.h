@@ -64,7 +64,7 @@
 #include <stdint.h>
 
 #define COPRO_SIGNATURE   0xA5
-#define COPRO_VERSION     0x06
+#define COPRO_VERSION     0x07
 #define COPRO_COLUMNS     40
 #define COPRO_MAP_W       16
 #define COPRO_MAP_H       16
@@ -92,7 +92,8 @@
 #define COPRO_RES_TILE    0xD0
 #define COPRO_RES_TEXCOL  0x100  /* I/O2 */
 #define COPRO_REG_POSE    0x128   /* $DF28-$DF2F W shape: 0 cyborg standing, 1 left leg up,
-                                     2 right leg up, 3 medkit, 4 ammo crate */
+                                     2 right leg up, 3 medkit, 4 ammo crate,
+                                     5-8 cyborg dying (recoil, buckle, slump, wreck) */
 #define COPRO_REG_IMGSEL  0x130
 #define COPRO_RES_IMGDATA 0x131
 #define COPRO_RES_SPRTY   0x140

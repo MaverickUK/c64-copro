@@ -11,6 +11,9 @@ A maths coprocessor cartridge for the Commodore 64, and a first-person game engi
 <img src="docs/exit.png" width="32%" alt="The white and cyan exit switch, with the exit reached message">
 <img src="docs/explosion.png" width="32%" alt="A cyborg exploding in sparks while a plasma bolt flies in from the left">
 </p>
+<p>
+<img src="docs/death.png" width="98%" alt="A cyborg dying in seven frames: hit, recoil, buckling, slumping, the wreck on the floor, then the explosion and the ammo drop left behind">
+</p>
 
 Screenshots are from VICE with the emulated cartridge, running the scripted demo build, except three scenes set up from the monitor: a cyborg cut off at a pillar's edge, a medkit, and the exit. [`docs/preview.mp4`](docs/preview.mp4) is a 19-second video of the demo, with its sound.
 
@@ -21,10 +24,11 @@ Screenshots are from VICE with the emulated cartridge, running the scripted demo
 - **Enemies: cyborgs** (original placeholder art), standing on the floor. Each is two multicolour hardware sprites stacked, so it can be up to 84 pixels tall. The coprocessor draws each cyborg's sprite image every frame at its exact size, and leaves out every pixel column where a wall or door is nearer, so a cyborg half behind a wall edge or a closing door is cut off cleanly. The C64 copies the images into sprite memory (126 bytes each) and places the sprites. Above 42 pixels the image is drawn at half resolution and the VIC-II's 2× expansion doubles it. They walk: the C64 picks the pose (stand, left leg up, stand, right leg up) as a cyborg actually moves, a new pose every 8 steps (about 0.16 s), and they stand still when they stop. Light grey armour and black joints are shared colours; the accent colour (visor, power core, shoulders, knees, arm cannon) shows the state: cyan idle, red hunting, yellow firing. Up to three cyborgs or pickups are drawn at once, nearest first (sprites 2–7). They stop coming nearer at 2 tiles, so they keep their full size on screen. A raster interrupt at the status bar points every sprite at a blank frame, so close cyborgs don't cover it.
 - **Enemy behaviour:** idle until they see you, then chase, going round obstacles and opening doors.
 - **Your gun**, a twin-rail blaster (original placeholder art) with light blue energy cells: sprites 0 and 1 side by side, Y-expanded, so it is 48×42 pixels in square 2×2 blocks, in front of everything. Firing kicks it down, flashes both rail tips and turns the cells yellow for 3 ticks, then a recoil frame; it bobs from side to side as you walk. It's hidden when you're destroyed.
-- **Sound** on the SID, all of it run from the 50 Hz raster interrupt. Voices 1 and 2 play a looping original tune in A minor (sawtooth bass in 16ths, pulse-wave lead with a sweeping pulse width). Voice 3 plays the effects: your shot (noise), an empty click, a cyborg's zap, getting hit, a cyborg destroyed and a door. A more important effect cuts in over a less important one. The game asks for an effect by writing one byte; the interrupt does the rest.
+- **Sound** on the SID, all of it run from the 50 Hz raster interrupt. Voices 1 and 2 play a looping original tune in A minor (sawtooth bass in 16ths, pulse-wave lead with a sweeping pulse width). Voice 3 plays the effects: your shot (noise), an empty click, a cyborg's zap, getting hit, a cyborg powering down as it falls, its explosion and a door. A more important effect cuts in over a less important one. The game asks for an effect by writing one byte; the interrupt does the rest.
 - **Pickups and an exit.** Medkits (+25 health, left in place when you're at full health) and ammo crates (+10) lie around the level, and every cyborg destroyed leaves an ammo drop. You take one by walking within 3/8 of a tile of it; the border flashes yellow. The coprocessor draws them like the cyborgs, at their exact size and clipped against walls; the C64 decides which to show (the two map pickups nearest you, plus any drops) and does all the collecting. The exit is a white and cyan switch panel in the far room: face it and press fire.
 - **Combat.** Fire shoots the nearest enemy under the crosshair, unless a wall is in the way, using one round of ammo. A destroyed cyborg leaves an ammo drop (4 rounds). Cyborgs shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s: a plasma bolt that flies at about 6 tiles a second, so you can sidestep it. Nearer cyborgs aim true more often (the rest go wide) and hit harder. A cyborg flashes yellow when it fires, and the border flashes red when you're hit.
-- **Particles.** A destroyed cyborg bursts into sparks and white-hot debris that bounces across the floor and cools to red and grey; a shot that misses throws up dust where it meets the wall; a bolt trails blue sparks and bursts on walls, doors and you. The coprocessor runs up to 64 particles (gravity, bounces off floor, ceiling and walls, colour by age), projects them with the bolts and leaves out what's behind walls. The C64 plots the list into the bitmap: over a wall as colour-RAM pixels (walls never use that bit pair), over ceiling and floor as screen-RAM pixels, saving every byte it changes and putting it back before the next frame is drawn in that buffer, so unchanged columns can still be skipped. Colour RAM isn't double-buffered, so its changes are made at the flip, in the interrupt.
+- **Cyborg deaths.** A cyborg you destroy throws off plasma sparks where it's hit and flashes, then collapses in four frames the coprocessor draws like any other pose: it recoils, buckles at the knees, slumps sideways onto them and lies in a heap with its arm cannon still glowing. About 0.6 s after the hit, the wreck explodes and leaves the ammo drop. The C64 picks the frame from the time since the hit; frames 0–2 bend the standing figure (torso leaning over, legs folding), so the art stays one shape.
+- **Particles.** A destroyed cyborg's wreck bursts into sparks and white-hot debris that bounces across the floor and cools to red and grey; a shot that misses throws up dust where it meets the wall; a bolt trails blue sparks and bursts on walls, doors and you. The coprocessor runs up to 64 particles (gravity, bounces off floor, ceiling and walls, colour by age), projects them with the bolts and leaves out what's behind walls. The C64 plots the list into the bitmap: over a wall as colour-RAM pixels (walls never use that bit pair), over ceiling and floor as screen-RAM pixels, saving every byte it changes and putting it back before the next frame is drawn in that buffer, so unchanged columns can still be skipped. Colour RAM isn't double-buffered, so its changes are made at the flip, in the interrupt.
 - **Status bar** in the bottom character row: health, ammo and cyborgs left, drawn in a small 3×5 font. "Destroyed" at 0 health, "exit reached" at the exit; fire starts a new game.
 - **About 11 fps** (10.7 along the demo walk) on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
 
@@ -107,7 +111,7 @@ Drawing a full-height column costs about 48 × 39 = 1,900 cycles in the unrolled
 - **A narrower view**, for example 32 columns with a HUD at the side: 20% less.
 - **The coprocessor writes the bitmap** through DMA or a RAM expansion. That's how RAD Doom and the SuperCPU go fast, but it would take drawing away from the C64, which this project avoids.
 
-## Register map (protocol version 6)
+## Register map (protocol version 7)
 
 Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 
@@ -120,7 +124,7 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $08 | RW | Map address (16×16 map, index = y×16 + x) |
 | $09 | RW | Map data; a write stores the byte and moves to the next address |
 | $0D | R | Signature $A5 |
-| $0E | R | Protocol version (6) |
+| $0E | R | Protocol version (7) |
 | $0F | W | Command: $01 = cast and transform |
 | $0F | R | Status: bit 7 set while busy |
 | $10–$1F | W | How far doors 0–15 are open: 0 closed … 255 fully open |
@@ -128,7 +132,7 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $40–$4F | R | Object screen X, low then high bytes (signed pixels; 0–319 is on screen) |
 | $50–$5F | R | Object depth, low then high bytes (8.8 tiles along the view) |
 | $60–$67 | R | Object flags: bit 7 = in front of the camera; bit 6 = clear line of sight from the player |
-| $128–$12F | W | ($DF28–$DF2F) Objects 0–7: shape. 0 = cyborg standing, 1 = left leg up, 2 = right leg up, 3 = medkit, 4 = ammo crate |
+| $128–$12F | W | ($DF28–$DF2F) Objects 0–7: shape. 0 = cyborg standing, 1 = left leg up, 2 = right leg up, 3 = medkit, 4 = ammo crate, 5–8 = cyborg dying (recoil, buckle, slump, wreck) |
 | $130 | W | ($DF30) Choose the object whose image $DF31 reads, and start from its first byte |
 | $131 | R | ($DF31) The chosen object's image, one byte per read: 63 bytes for the top sprite, then 63 for the bottom one, in VIC-II multicolour sprite format |
 | $140–$147 | R | ($DF40–$DF47) Objects 0–7: VIC-II Y of the top sprite |
@@ -226,7 +230,7 @@ make run VICE=/path/to/vice-3.10/src/x64sc
 
 In VICE, map a keyset or the numeric keypad to port 2 under *Settings → Input devices → Joystick*.
 
-Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 6) at $de00".
+Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 7) at $de00".
 
 ### Demo build and measurements
 
@@ -253,5 +257,5 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 - **Gameplay:** more levels, a score and level stats at the exit, more enemy types.
 - **Bigger maps and levels:** 64×64 maps with an object layer.
 - **More from the engine:** more textures, door frames on the walls beside doors, push-walls, a sprite multiplexer for more cyborgs at once.
-- **More effects:** cyborg death animations drawn by the coprocessor, distance fog and muzzle-flash lighting through the column colours, screen shake, exploding barrels.
+- **More effects:** distance fog and muzzle-flash lighting through the column colours, screen shake, exploding barrels.
 - **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.

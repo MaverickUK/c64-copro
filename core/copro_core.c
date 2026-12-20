@@ -273,8 +273,8 @@ static int cyborg(float u, float v, int pose)
     }
     if (v >= 0.20f && v < 0.50f && au > 0.66f && au < 1.0f) /* arms */
         return (v > 0.33f && v < 0.36f) ? 3 : 1;            /* elbows */
-    if (u > 0.66f && v >= 0.50f && v < 0.58f) return 2;      /* arm cannon */
-    if (u < -0.66f && v >= 0.50f && v < 0.55f) return 3;     /* hand */
+    if (u > 0.66f && u < 1.0f && v >= 0.50f && v < 0.58f) return 2;      /* arm cannon */
+    if (u < -0.66f && u > -1.0f && v >= 0.50f && v < 0.55f) return 3;     /* hand */
     if (v >= 0.50f && v < 0.56f && au < 0.50f) return 3;     /* belt */
     {   /* legs: when walking, the lifted one is bent and ends higher */
         const float lift = ((pose == 1 && u < 0) || (pose == 2 && u > 0)) ? 0.07f : 0.0f;
@@ -313,17 +313,62 @@ static int ammo(float u, float v)
     return 1;
 }
 
+/* Death, in four frames: the cyborg recoils, buckles at the knees, slumps
+   sideways onto them and lies in a heap. Frames 0-2 bend the standing
+   shape: the head and torso keep their size and lean over (a shear), the
+   legs fold (squeezed and splayed). Frame 3 is the wreck on its side. */
+static const float die_torso[3] = { 0.56f, 0.56f, 0.40f };  /* cyborg v units */
+static const float die_legs[3]  = { 0.44f, 0.24f, 0.14f };
+static const float die_lean[3]  = { -0.25f, 0.60f, 0.90f }; /* head vs hips, in u */
+static const float die_splay[3] = { 1.0f, 1.25f, 1.5f };
+static const float die_wide[3]  = { 1.13f, 1.30f, 1.45f };  /* box width / standing */
+
+static int death(float u, float v, int k)
+{
+    if (k >= 3) {                                /* the wreck, on the floor */
+        if (u > 0.05f && u < 0.20f && v < 0.35f)
+            return v < 0.12f ? 2 : 1;            /* an arm up, cannon still lit */
+        if (u > -0.95f && u < -0.60f && v > 0.45f)
+            return (u > -0.85f && u < -0.75f) ? 2 : 1;   /* head, visor */
+        if (u > -0.50f && u < 0.25f && v > 0.35f) {
+            if (v < 0.45f) return 3;             /* torn edge */
+            return (u > -0.20f && u < -0.05f && v > 0.55f && v < 0.80f) ? 2 : 1;
+        }
+        if (u > 0.30f && u < 1.0f && v > 0.60f) {        /* legs */
+            if (v > 0.76f && v < 0.82f) return 0;
+            return u > 0.86f ? 3 : 1;
+        }
+        return 0;
+    }
+    const float y = v * (die_torso[k] + die_legs[k]);
+    const float cu = u * die_wide[k];
+    if (y < die_torso[k]) {
+        const float t = y / die_torso[k];        /* 0 head .. 1 hips */
+        return cyborg(cu + die_lean[k] * (0.5f - t), t * 0.56f, 0);
+    }
+    return cyborg((cu - die_lean[k] * 0.5f) / die_splay[k],
+                  0.56f + (y - die_torso[k]) / die_legs[k] * 0.44f, 0);
+}
+
 /* Shapes by pose value: 0-2 cyborg standing / left leg up / right leg up,
-   3 medkit, 4 ammo. Height in walls, width / height in hi-res pixels. */
+   3 medkit, 4 ammo, 5-8 cyborg dying. Height in walls, width / height in
+   hi-res pixels (a dying frame: standing width x die_wide / its height). */
 #define SHAPE_MEDKIT 3
 #define SHAPE_AMMO   4
-static const float shape_height[5] = { 0.75f, 0.75f, 0.75f, 0.22f, 0.26f };
-static const float shape_aspect[5] = { 0.55f, 0.55f, 0.55f, 1.40f, 1.20f };
+#define SHAPE_DIE    5
+#define SHAPES       9
+#define CYB_W        (0.55f * 0.75f)             /* standing width, walls */
+static const float shape_height[SHAPES] = {
+    0.75f, 0.75f, 0.75f, 0.22f, 0.26f, 0.75f, 0.60f, 0.405f, 0.18f };
+static const float shape_aspect[SHAPES] = {
+    0.55f, 0.55f, 0.55f, 1.40f, 1.20f,
+    CYB_W * 1.13f / 0.75f, CYB_W * 1.30f / 0.60f, CYB_W * 1.45f / 0.405f, 2.0f };
 
 static int shape(int s, float u, float v)
 {
     if (s == SHAPE_MEDKIT) return medkit(u, v);
     if (s == SHAPE_AMMO) return ammo(u, v);
+    if (s >= SHAPE_DIE) return death(u, v, s - SHAPE_DIE);
     return cyborg(u, v, s);
 }
 
@@ -338,7 +383,7 @@ static int shape(int s, float u, float v)
 static void sprite_image(copro_t *c, int i, float sx, float depth)
 {
     uint8_t *img = c->img[i];
-    const int s = c->regs[COPRO_REG_POSE + i] % 5;
+    const int s = c->regs[COPRO_REG_POSE + i] % SHAPES;
     const float aspect = shape_aspect[s];
     float fh = shape_height[s] * WALL_PIX / depth;           /* pixels tall */
     /* Expanded when too tall (42 rows) or too wide (12 MC pixels = 24) */

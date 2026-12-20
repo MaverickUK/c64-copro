@@ -62,7 +62,7 @@ int main(void)
        view a column spans more than one texel, so the right half shows u+1. */
     CHECK(texu(20) >= 16 && texu(20) <= 17, "u at centre %d", texu(20));
     CHECK(texu(22) > texu(20), "u grows to the right: %d %d", texu(20), texu(22));
-    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 6, "version");
+    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 7, "version");
 
     /* Half open: the door slides to the high-Y side, so the right of the
        screen (rays heading +Y) still sees it and the left sees through. */
@@ -145,6 +145,22 @@ int main(void)
         cast();
         CHECK(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80, "pickup %d shown", sh);
         CHECK(image_pixels(0) > 10, "pickup %d drawn: %d", sh, image_pixels(0));
+    }
+    {   /* dying: each frame drawn, each lower than the one before, feet
+           (the bottom sprite row) staying on the floor */
+        int last_top = -1;
+        for (int sh = 5; sh <= 8; sh++) {
+            copro_write(&c, COPRO_REG_POSE, sh);
+            cast();
+            int top = -1;
+            for (int y = 0; y < 42 && top < 0; y++)
+                for (int b = 0; b < 3; b++)
+                    if (c.img[0][(y < 21 ? 0 : 63) + (y % 21) * 3 + b]) top = y;
+            CHECK(image_pixels(0) > 10, "dying frame %d drawn: %d", sh, image_pixels(0));
+            CHECK(top >= last_top, "dying frame %d lower: %d after %d", sh, top, last_top);
+            last_top = top;
+        }
+        CHECK(last_top > 30, "the wreck is on the floor: top row %d", last_top);
     }
     set88(0x20, 3.0f); set88(0x22, 2.5f);   /* close: capped to fit */
     cast();

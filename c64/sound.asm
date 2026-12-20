@@ -17,6 +17,7 @@ SFX_DIE   = 5
 SFX_DOOR  = 6
 SFX_PICK  = 7
 SFX_EXIT  = 8
+SFX_CRASH = 9                ; a cyborg powering down as it falls
 
 sound_init
         ldx #$18
@@ -189,14 +190,14 @@ mus_wave  .byte $20, $40     ; bass sawtooth, lead pulse (gate bit clear)
 mus_start_lo .byte <mus_bass, <mus_lead
 mus_start_hi .byte >mus_bass, >mus_lead
 
-;                 -    shot empty zap  hurt die  door pick exit
-sfx_wave  .byte 0,   $81, $41, $21, $81, $81, $41, $41, $21
-sfx_ad    .byte 0,   $08, $00, $07, $0a, $0c, $4a, $06, $0c
-sfx_sr    .byte 0,   $00, $00, $00, $00, $00, $00, $00, $00
-sfx_freq  .byte 0,   $28, $30, $48, $0a, $18, $05, $20, $10
-sfx_slide .char 0,    -2,   0,  -5,   0,  -1,   0,   8,   2
-sfx_len   .byte 0,     6,   2,   9,   8,  20,  30,   6,  40
-sfx_prio  .byte 0,     3,   1,   2,   4,   5,   1,   3,   6
+;                 -    shot empty zap  hurt die  door pick exit crash
+sfx_wave  .byte 0,   $81, $41, $21, $81, $81, $41, $41, $21, $41
+sfx_ad    .byte 0,   $08, $00, $07, $0a, $0c, $4a, $06, $0c, $09
+sfx_sr    .byte 0,   $00, $00, $00, $00, $00, $00, $00, $00, $00
+sfx_freq  .byte 0,   $28, $30, $48, $0a, $18, $05, $20, $10, $38
+sfx_slide .char 0,    -2,   0,  -5,   0,  -1,   0,   8,   2,  -2
+sfx_len   .byte 0,     6,   2,   9,   8,  20,  30,   6,  40,  26
+sfx_prio  .byte 0,     3,   1,   2,   4,   5,   1,   3,   6,   5
 
 sfx_req   .byte 0            ; written by the game: effect wanted
 sfx_cur   .byte 0

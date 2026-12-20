@@ -68,6 +68,8 @@ NVOBJ     = 8                ; objects shown: the enemies, then the two
 NITEMS    = 8                ; pickups placed in the map
 SH_MEDKIT = 3                ; shapes the coprocessor draws (after poses 0-2)
 SH_AMMO   = 4
+SH_DIE    = 5                ; 5-8: dying (recoil, buckle, slump, wreck)
+DIE_TICKS = 30               ; ticks from the kill to the explosion
 MEDKIT_HP = 25
 CRATE_AMMO = 10
 EXIT_TILE = 5
@@ -185,7 +187,7 @@ start   sei
         cmp #$a5
         bne nocop
         lda COP+$0e
-        cmp #6
+        cmp #7
         bcs found
 nocop   ldx #0
 -       lda msg_nocop,x
@@ -514,7 +516,12 @@ send    lda posx
         ldy obj_state,x
         cpy #ST_DROP
         beq +
-        lda obj_walk,x       ; pose: stand, left leg up, stand, right leg up
+        cpy #ST_DYING
+        bne sd_walk
+        ldy obj_timer,x      ; dying: the frame from the time left
+        lda die_pose,y
+        jmp +
+sd_walk lda obj_walk,x       ; pose: stand, left leg up, stand, right leg up
         lsr a
         lsr a
         lsr a
@@ -986,6 +993,8 @@ spr_assign
         lda obj_shape,y
         cmp #SH_MEDKIT
         bcc +
+        cmp #SH_DIE
+        bcs +
         tay
         lda shape_col-SH_MEDKIT,y
         jmp sc_set
@@ -1507,11 +1516,11 @@ shot_hit
         tay
         lda #ST_DYING
         sta obj_state,y
-        lda #FX_EXPLODE      ; debris and sparks
+        lda #FX_PLASMA       ; sparks where it was hit; it collapses, then blows
         jsr emit_obj
-        lda #SFX_DIE
+        lda #SFX_CRASH
         sta sfx_req
-        lda #10              ; a short flash: then the debris is the show
+        lda #DIE_TICKS
         sta obj_timer,y
         dec cyborgs
         lda #1
@@ -1666,6 +1675,12 @@ en_loop lda obj_state,x
         bne en_next
         dec obj_timer,x
         bne en_next
+        txa                  ; the wreck explodes: debris and sparks
+        tay
+        lda #FX_EXPLODE
+        jsr emit_obj
+        lda #SFX_DIE
+        sta sfx_req
         lda #ST_DROP         ; it leaves an ammo drop
         sta obj_state,x
 en_next dex
@@ -2191,7 +2206,7 @@ demo_script                  ; east, south (past an ammo crate), west, open the
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor (protocol 6) at $de00", 0
+        .text "no coprocessor (protocol 7) at $de00", 0
         .enc "none"
 
 ; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
@@ -2228,6 +2243,12 @@ bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
 pair_tab  .byte 12, 48, 192 ; cyborg k: sprites 2k + 2 and 2k + 3
 ; Pose by walk phase: stand, left leg up, stand, right leg up.
 walk_pose .byte 0, 1, 0, 2
+; by ticks left: recoil 5, buckle 6, slump 6, then the wreck until it blows
+die_pose  .byte SH_DIE+3
+        .fill 13, SH_DIE+3
+        .fill 6, SH_DIE+2
+        .fill 6, SH_DIE+1
+        .fill 5, SH_DIE
 
         .include "tables.inc"
 
