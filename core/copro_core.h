@@ -64,7 +64,7 @@
 #include <stdint.h>
 
 #define COPRO_SIGNATURE   0xA5
-#define COPRO_VERSION     0x05
+#define COPRO_VERSION     0x06
 #define COPRO_COLUMNS     40
 #define COPRO_MAP_W       16
 #define COPRO_MAP_H       16
@@ -102,6 +102,26 @@
 #define COPRO_RES_SPRFLG  0x160
 #define COPRO_IMG_BYTES   126
 
+/* Particles (protocol 6). The coprocessor moves them; the C64 plots them. */
+#define COPRO_RES_AIMX    0x170   /* $DF70-$DF77 R object -> player direction X, signed, 127 = 1 */
+#define COPRO_RES_AIMY    0x178   /* $DF78-$DF7F R direction Y */
+#define COPRO_REG_DT      0x180   /* $DF80 W game ticks since the last cast (particle time) */
+#define COPRO_REG_EMITX   0x181   /* $DF81-$DF84 W emit at X lo, X hi, Y lo, Y hi (8.8) */
+#define COPRO_REG_EMITZ   0x185   /* $DF85 W height: 0 floor .. 255 ceiling */
+#define COPRO_REG_EMIT    0x186   /* $DF86 W emit a burst of this type at EMITX/Y/Z */
+#define COPRO_REG_EMITHIT 0x187   /* $DF87 W emit this type where the centre ray hit the wall */
+#define COPRO_REG_NBOLT   0x188   /* $DF88 W number of plasma bolts (0-4) */
+#define COPRO_REG_BOLTS   0x190   /* $DF90-$DF9F W bolts: X lo, X hi, Y lo, Y hi */
+#define COPRO_RES_PCOUNT  0x1A0   /* $DFA0 R plots after the cast; W restarts $DFA1 */
+#define COPRO_RES_PDATA   0x1A1   /* $DFA1 R 3 bytes a plot: column 0-39, row pair 0-95,
+                                     pixel 0-3 | colour << 2 */
+#define COPRO_PART_MAX    64
+#define COPRO_PLOT_MAX    80
+
+#define COPRO_FX_EXPLODE  1      /* a cyborg destroyed: debris and sparks */
+#define COPRO_FX_PUFF     2      /* a shot hits a wall: dust */
+#define COPRO_FX_PLASMA   3      /* a bolt bursts: blue sparks */
+
 #define COPRO_CMD_CAST    0x01
 
 #define COPRO_TILE_DOORX  0x40   /* $40-$4F */
@@ -113,6 +133,14 @@ typedef struct copro_s {
     uint8_t map_addr;
     uint8_t img[COPRO_OBJECTS][COPRO_IMG_BYTES];   /* sprite images */
     uint8_t img_sel, img_pos;
+    struct {
+        float x, y, z, vx, vy, vz;
+        uint8_t type, age, life;
+    } part[COPRO_PART_MAX];
+    uint8_t plot[COPRO_PLOT_MAX * 3];
+    uint8_t nplot, plot_pos;
+    float hitx, hity;        /* where the centre ray met a wall */
+    uint32_t rng;
 } copro_t;
 
 void    copro_reset(copro_t *c);

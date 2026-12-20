@@ -7,6 +7,7 @@
  * distances into sizes and draws the screen.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "copro_core.h"
@@ -17,7 +18,11 @@
 void copro_reset(copro_t *c)
 {
     memset(c, 0, sizeof(*c));
+    c->rng = 0x12345678u;
 }
+
+static void emit(copro_t *c, int type, float x, float y, float z);
+static float fixed88(const copro_t *c, int reg);
 
 uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value)
 {
@@ -34,9 +39,20 @@ uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value)
             c->img_sel = value & (COPRO_OBJECTS - 1);
             c->img_pos = 0;
             return 0;
+        case COPRO_RES_PCOUNT:
+            c->plot_pos = 0;
+            return 0;
+        case COPRO_REG_EMIT:
+            emit(c, value, fixed88(c, COPRO_REG_EMITX), fixed88(c, COPRO_REG_EMITX + 2),
+                 c->regs[COPRO_REG_EMITZ] / 255.0f);
+            return 0;
+        case COPRO_REG_EMITHIT:
+            emit(c, value, c->hitx, c->hity, c->regs[COPRO_REG_EMITZ] / 255.0f);
+            return 0;
         default:
             /* inputs; results are read-only */
-            if (reg < 0x40 || (reg >= COPRO_REG_POSE && reg < COPRO_REG_POSE + COPRO_OBJECTS)) {
+            if (reg < 0x40 || (reg >= COPRO_REG_POSE && reg < COPRO_REG_POSE + COPRO_OBJECTS) ||
+                (reg >= COPRO_REG_DT && reg < COPRO_RES_PCOUNT)) {
                 c->regs[reg] = value;
             }
             return 0;
@@ -52,6 +68,13 @@ uint8_t copro_read(copro_t *c, uint16_t reg, int busy)
         }
         return v;
     }
+    if (reg == COPRO_RES_PDATA) {
+        const uint8_t v = c->plot[c->plot_pos];
+        if (c->plot_pos < COPRO_PLOT_MAX * 3 - 1) {
+            c->plot_pos++;
+        }
+        return v;
+    }
     return copro_peek(c, reg, busy);
 }
 
@@ -60,7 +83,11 @@ uint8_t copro_peek(copro_t *c, uint16_t reg, int busy)
     if (reg == COPRO_RES_IMGDATA) {
         return c->img[c->img_sel][c->img_pos];
     }
+    if (reg == COPRO_RES_PDATA) {
+        return c->plot[c->plot_pos];
+    }
     switch (reg) {
+        case COPRO_RES_PCOUNT:  return c->nplot;
         case COPRO_REG_MAPADDR: return c->map_addr;
         case COPRO_REG_MAPDATA: return c->map[c->map_addr];
         case COPRO_REG_SIG:     return COPRO_SIGNATURE;
@@ -390,10 +417,171 @@ static void objects(copro_t *c, float px, float py,
             if (line_clear(c, px, py, ox, oy)) {
                 flags |= 0x40;
             }
+            {   /* which way the player is from here, for aimed shots */
+                const float len = sqrtf(rx * rx + ry * ry);
+                if (len > 0.001f) {
+                    c->regs[COPRO_RES_AIMX + i] = (uint8_t)(int8_t)lrintf(-rx / len * 127.0f);
+                    c->regs[COPRO_RES_AIMY + i] = (uint8_t)(int8_t)lrintf(-ry / len * 127.0f);
+                }
+            }
         }
         put16(c, COPRO_RES_OBJXLO, COPRO_RES_OBJXHI, i, sx);
         put16(c, COPRO_RES_OBJDLO, COPRO_RES_OBJDHI, i, depth);
         c->regs[COPRO_RES_OBJFLG + i] = (uint8_t)flags;
+    }
+}
+
+
+/* ---------------------------------------------------------------------
+   Particles. Bursts are emitted by the C64 (EMIT, EMITHIT); each cast
+   moves them by the game ticks since the last one (DT), then projects
+   them, and the plasma bolts the C64 moves, into a list of plots: column,
+   row pair and pixel, with a colour. Plots behind a wall are left out. */
+
+static float frand(copro_t *c)               /* 0 .. 1 */
+{
+    uint32_t x = c->rng;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    c->rng = x;
+    return (x >> 8) * (1.0f / 16777216.0f);
+}
+
+static void add(copro_t *c, int type, float x, float y, float z,
+                float vx, float vy, float vz, int life)
+{
+    int best = 0, oldest = -1;
+    for (int i = 0; i < COPRO_PART_MAX; i++) {
+        if (!c->part[i].life) { best = i; oldest = 1000; break; }
+        if (c->part[i].age > oldest) { oldest = c->part[i].age; best = i; }
+    }
+    c->part[best].x = x; c->part[best].y = y; c->part[best].z = z;
+    c->part[best].vx = vx; c->part[best].vy = vy; c->part[best].vz = vz;
+    c->part[best].type = (uint8_t)type;
+    c->part[best].age = 0;
+    c->part[best].life = (uint8_t)life;
+}
+
+static void burst(copro_t *c, int type, float x, float y, float z,
+                  int n, float speed, float up, int life, int spread)
+{
+    for (int i = 0; i < n; i++) {
+        const float a = frand(c) * 6.2831853f, s = speed * (0.3f + frand(c));
+        add(c, type, x, y, z, cosf(a) * s, sinf(a) * s, up * (frand(c) - 0.3f) * 2.0f,
+            life + (int)(frand(c) * spread));
+    }
+}
+
+#define P_DEBRIS 1
+#define P_SPARK  2
+#define P_DUST   3
+#define P_PLASMA 4
+#define P_TRAIL  5
+
+static void emit(copro_t *c, int type, float x, float y, float z)
+{
+    switch (type) {
+        case COPRO_FX_EXPLODE:
+            burst(c, P_DEBRIS, x, y, z, 18, 0.035f, 0.045f, 28, 16);
+            burst(c, P_SPARK, x, y, z, 12, 0.070f, 0.050f, 8, 6);
+            break;
+        case COPRO_FX_PUFF: {
+            /* a little back towards the player, so it is in front of the wall */
+            const float px = fixed88(c, COPRO_REG_POSX), py = fixed88(c, COPRO_REG_POSY);
+            const float dx = px - x, dy = py - y, l = sqrtf(dx * dx + dy * dy) + 0.001f;
+            burst(c, P_DUST, x + dx / l * 0.08f, y + dy / l * 0.08f, z, 12, 0.018f, 0.022f, 14, 10);
+            break;
+        }
+        case COPRO_FX_PLASMA:
+            burst(c, P_PLASMA, x, y, z, 10, 0.050f, 0.030f, 7, 6);
+            break;
+    }
+}
+
+static int solid(const copro_t *c, float x, float y)
+{
+    const int t = map_at(c, (int)floorf(x), (int)floorf(y));
+    return t && !(is_door(t) && door_open(c, t) > 0.6f);
+}
+
+static void move_particles(copro_t *c, int ticks)
+{
+    for (int t = 0; t < ticks; t++) {
+        for (int i = 0; i < COPRO_PART_MAX; i++) {
+            typeof(c->part[0]) *p = &c->part[i];
+            if (!p->life) continue;
+            if (++p->age >= p->life) { p->life = 0; continue; }
+            if (p->type == P_TRAIL) continue;
+            const float g = p->type == P_DEBRIS ? 0.004f : p->type == P_DUST ? 0.0005f : 0.002f;
+            p->vz -= g;
+            if (solid(c, p->x + p->vx, p->y)) p->vx = -p->vx * 0.5f;
+            if (solid(c, p->x, p->y + p->vy)) p->vy = -p->vy * 0.5f;
+            p->x += p->vx; p->y += p->vy; p->z += p->vz;
+            if (p->z < 0.0f) {                  /* bounce on the floor */
+                p->z = 0.0f; p->vz = -p->vz * 0.35f;
+                p->vx *= 0.6f; p->vy *= 0.6f;
+            }
+            if (p->z > 1.0f) { p->z = 1.0f; p->vz = -p->vz * 0.5f; }
+        }
+    }
+}
+
+/* Colour by type and how far through its life (0..7). */
+static const uint8_t ramp[6][8] = {
+    { 0, 0, 0, 0, 0, 0, 0, 0 },
+    { 1, 7, 7, 8, 8, 2, 9, 11 },            /* debris: white hot to embers */
+    { 1, 1, 7, 7, 7, 8, 8, 2 },             /* sparks */
+    { 1, 15, 15, 12, 12, 12, 11, 11 },      /* dust */
+    { 1, 1, 3, 3, 14, 14, 6, 6 },           /* plasma */
+    { 3, 14, 14, 14, 6, 6, 6, 6 },          /* bolt trail */
+};
+
+static void plot(copro_t *c, float px, float py, float dirx, float diry,
+                 float planex, float planey, float x, float y, float z, int colour, int size)
+{
+    const float inv = 1.0f / (planex * diry - dirx * planey);
+    const float rx = x - px, ry = y - py;
+    const float ty = inv * (-planey * rx + planex * ry);
+    if (ty < 0.15f) return;
+    const float tx = inv * (diry * rx - dirx * ry);
+    const float sx = HALF_W * (1.0f + tx / ty);
+    const float r = 48.0f + (0.5f - z) * 120.0f / ty;
+    for (int dy = -size; dy <= size; dy++) {
+        for (int dx = -size; dx <= size; dx++) {
+            if (abs(dx) + abs(dy) > size) continue;
+            const int hx = (int)floorf(sx) + dx * 2, row = (int)floorf(r) + dy;
+            if (hx < 0 || hx >= 320 || row < 0 || row > 95) continue;
+            const int col = hx >> 3;
+            const int wall = c->regs[COPRO_RES_DISTLO + col] | c->regs[COPRO_RES_DISTHI + col] << 8;
+            if (wall <= ty * 256.0f) continue;
+            if (c->nplot >= COPRO_PLOT_MAX) return;
+            uint8_t *o = &c->plot[c->nplot++ * 3];
+            o[0] = (uint8_t)col;
+            o[1] = (uint8_t)row;
+            o[2] = (uint8_t)(((hx & 7) >> 1) | (size && !dx && !dy ? 1 : colour) << 2);  /* hot centre */
+        }
+    }
+}
+
+static void particles(copro_t *c, float px, float py,
+                      float dirx, float diry, float planex, float planey)
+{
+    int nb = c->regs[COPRO_REG_NBOLT];
+    if (nb > 4) nb = 4;
+    move_particles(c, c->regs[COPRO_REG_DT] > 8 ? 8 : c->regs[COPRO_REG_DT]);
+    c->nplot = 0;
+    c->plot_pos = 0;
+    for (int b = 0; b < nb; b++) {            /* bolts first: they matter most */
+        const float bx = fixed88(c, COPRO_REG_BOLTS + 4 * b), by = fixed88(c, COPRO_REG_BOLTS + 4 * b + 2);
+        const float rx = bx - px, ry = by - py;
+        const float d = rx * dirx + ry * diry;
+        plot(c, px, py, dirx, diry, planex, planey, bx, by, 0.45f, 3, d < 2.5f ? 2 : 1);
+        add(c, P_TRAIL, bx, by, 0.45f, 0, 0, 0, 5);
+    }
+    for (int i = 0; i < COPRO_PART_MAX; i++) {
+        const typeof(c->part[0]) *p = &c->part[i];
+        if (!p->life || p->type > P_TRAIL) continue;
+        const int stage = p->age * 8 / p->life;
+        plot(c, px, py, dirx, diry, planex, planey, p->x, p->y, p->z, ramp[p->type][stage & 7], 0);
     }
 }
 
@@ -408,5 +596,11 @@ void copro_run(copro_t *c, uint8_t cmd)
         const float planex = -diry * FOV_PLANE, planey = dirx * FOV_PLANE;
         cast(c, px, py, dirx, diry, planex, planey);
         objects(c, px, py, dirx, diry, planex, planey);
+        {   /* where a shot down the middle of the view meets a wall */
+            const hit_t h = ray(c, px, py, dirx, diry);
+            c->hitx = px + dirx * h.dist;
+            c->hity = py + diry * h.dist;
+        }
+        particles(c, px, py, dirx, diry, planex, planey);
     }
 }

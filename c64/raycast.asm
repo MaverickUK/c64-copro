@@ -185,7 +185,7 @@ start   sei
         cmp #$a5
         bne nocop
         lda COP+$0e
-        cmp #5
+        cmp #6
         bcs found
 nocop   ldx #0
 -       lda msg_nocop,x
@@ -372,6 +372,14 @@ new_game
         lda #0               ; no pickups shown yet, all in place
         sta obj_state+NOBJ
         sta obj_state+NOBJ+1
+        sta fx_nsave         ; no bolts, nothing plotted
+        sta fx_nsave+1
+        sta fx_ncol
+        sta fx_ncol+1
+        ldx #NBOLT-1
+-       sta bolt_life,x
+        dex
+        bpl -
         ldx #NITEMS-1
         lda #1
 -       sta item_live,x
@@ -429,12 +437,14 @@ frame_start
         bcc +
         lda #MAXTICKS
 +       sta steps
+        sta fx_dt            ; particle time for this frame
         lda ticks
         sta done
 st_loop lda gstate
         bne +
         jsr input
         jsr pickups
+        jsr bolts_update
         jmp st_logic
 +       jsr restart_check    ; game over: wait for fire
 st_logic
@@ -453,8 +463,10 @@ steps_done
         bmi -
 -       lda flip_req         ; last frame still waiting to be shown?
         bne -
+        jsr fx_restore       ; last particles in this buffer: gone
         jsr draw
 draw_done
+        jsr fx_plot          ; this frame's particles and bolts
         jsr sprites
 frame_done
         lda #1               ; show it at the bottom of the screen; the game
@@ -514,7 +526,7 @@ send    lda posx
         sta COP2+$28,x
         dex
         bpl -
-        rts
+        jmp send_fx          ; bolts and particle time
 
 ; --------------------------------------------------------------------------
 ; Raster interrupt where the status bar starts: hide the sprites under it,
@@ -539,6 +551,7 @@ irq     sta irq_a
         ldx back
         ora bank_bits,x
         sta $dd00
+        jsr fx_flip          ; particles' colour RAM, in step with the bank
         ldx #7
 -       lda sh_ptr,x
         sta cur_ptr,x
@@ -1445,7 +1458,7 @@ shoot   lda ammo             ; out of ammo: just a click
         sta flash
         ldx #0
 -       cpx nvis
-        beq shot_done
+        beq shot_miss
         ldy ord,x
         lda vis_obj,y        ; only live cyborgs can be hit
         sty idx
@@ -1494,15 +1507,19 @@ shot_hit
         tay
         lda #ST_DYING
         sta obj_state,y
+        lda #FX_EXPLODE      ; debris and sparks
+        jsr emit_obj
         lda #SFX_DIE
         sta sfx_req
-        lda #24
+        lda #10              ; a short flash: then the debris is the show
         sta obj_timer,y
         dec cyborgs
         lda #1
         sta hud_dirty
 shot_done
         rts
+shot_miss
+        jmp emit_miss        ; dust where the shot meets the wall
 
 ; Signed byte A -> A (lo), Y (hi) = A * 1.5, as an 8.8 offset.
 reach   sta t
@@ -1922,16 +1939,10 @@ at_done rts
         clc
         adc #40
         sta obj_atk,x
-        jsr rand
-        ldy t
+        jsr rand             ; a plasma bolt: aimed, or (C set) wide.
+        ldy t                ; Nearer cyborgs aim well more often.
         cmp hit_chance,y
-        bcs at_done          ; missed
-        jsr rand
-        ldy t
-        and dmg_mask,y
-        clc
-        adc dmg_base,y
-        ; fall through
+        jmp bolt_fire
 
 ; A = damage to the player.
 damage  sta t
@@ -2180,7 +2191,7 @@ demo_script                  ; east, south (past an ammo crate), west, open the
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor (protocol 5) at $de00", 0
+        .text "no coprocessor (protocol 6) at $de00", 0
         .enc "none"
 
 ; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
@@ -2311,7 +2322,8 @@ col_b_r #colcode BITMAP_B + 160
         * = SOUND_CODE       ; RAM the VIC can't see (character ROM there)
         .include "sound.asm"
         .include "sound.inc"
-        .cerror * > BITMAP_B, "sound runs into bitmap B"
+        .include "particles.asm"
+        .cerror * > BITMAP_B, "sound and particles run into bitmap B"
 
         * = ROWT_47
         .include "rowt_47.inc"

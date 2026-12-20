@@ -62,7 +62,7 @@ int main(void)
        view a column spans more than one texel, so the right half shows u+1. */
     CHECK(texu(20) >= 16 && texu(20) <= 17, "u at centre %d", texu(20));
     CHECK(texu(22) > texu(20), "u grows to the right: %d %d", texu(20), texu(22));
-    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 5, "version");
+    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 6, "version");
 
     /* Half open: the door slides to the high-Y side, so the right of the
        screen (rays heading +Y) still sees it and the left sees through. */
@@ -153,6 +153,47 @@ int main(void)
     copro_write(&c, COPRO_REG_NOBJ, 0);
     cast();
     CHECK(!(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80), "no object, no image");
+
+    /* Particles: a burst 3 tiles ahead shows; one behind the wall at
+       x = 8 doesn't; they die out; a bolt is drawn. */
+    set88(COPRO_REG_POSX, 2.5f);
+    set88(COPRO_REG_POSY, 2.5f);
+    copro_write(&c, COPRO_REG_ANGLE, 0);
+    copro_write(&c, COPRO_REG_NOBJ, 1);
+    set88(0x20, 6.0f); set88(0x22, 2.5f);
+    copro_write(&c, COPRO_REG_DOORS, 255);
+    copro_write(&c, COPRO_REG_DT, 1);
+    set88(COPRO_REG_EMITX, 5.5f); set88(COPRO_REG_EMITX + 2, 2.5f);
+    copro_write(&c, COPRO_REG_EMITZ, 100);
+    copro_write(&c, COPRO_REG_EMIT, COPRO_FX_EXPLODE);
+    cast();
+    const int nburst = copro_read(&c, COPRO_RES_PCOUNT, 0);
+    CHECK(nburst > 15, "burst plotted: %d", nburst);
+    copro_write(&c, COPRO_RES_PCOUNT, 0);
+    int ok = 1;
+    for (int i = 0; i < nburst; i++) {
+        const int col = copro_read(&c, COPRO_RES_PDATA, 0), row = copro_read(&c, COPRO_RES_PDATA, 0);
+        copro_read(&c, COPRO_RES_PDATA, 0);
+        if (col > 39 || row > 95) ok = 0;
+    }
+    CHECK(ok, "plots on screen");
+    CHECK((int8_t)copro_read(&c, COPRO_RES_AIMX, 0) < -120, "object aims back at the player: %d",
+          (int8_t)copro_read(&c, COPRO_RES_AIMX, 0));
+    copro_write(&c, COPRO_REG_DT, 8);
+    for (int i = 0; i < 8; i++) cast();
+    CHECK(copro_read(&c, COPRO_RES_PCOUNT, 0) == 0, "burst died out: %d", copro_read(&c, COPRO_RES_PCOUNT, 0));
+    copro_write(&c, COPRO_REG_DOORS, 0);            /* closed door at (5, 2) */
+    set88(COPRO_REG_EMITX, 6.5f);
+    copro_write(&c, COPRO_REG_DT, 1);
+    copro_write(&c, COPRO_REG_EMIT, COPRO_FX_PLASMA);
+    cast();
+    CHECK(copro_read(&c, COPRO_RES_PCOUNT, 0) == 0, "burst behind the door hidden: %d",
+          copro_read(&c, COPRO_RES_PCOUNT, 0));
+    copro_write(&c, COPRO_REG_NBOLT, 1);
+    set88(COPRO_REG_BOLTS, 4.0f); set88(COPRO_REG_BOLTS + 2, 2.5f);
+    cast();
+    CHECK(copro_read(&c, COPRO_RES_PCOUNT, 0) >= 5, "bolt drawn: %d", copro_read(&c, COPRO_RES_PCOUNT, 0));
+    copro_write(&c, COPRO_REG_NBOLT, 0);
 
     printf(failures ? "%d failure(s)\n" : "all core tests passed\n", failures);
     return failures != 0;

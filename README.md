@@ -9,9 +9,10 @@ A maths coprocessor cartridge for the Commodore 64, and a first-person game engi
 <img src="docs/cyborg-close.png" width="32%" alt="One cyborg half hidden behind a green pillar, another close up">
 <img src="docs/pickup.png" width="32%" alt="A medkit on the floor of a stone corridor">
 <img src="docs/exit.png" width="32%" alt="The white and cyan exit switch, with the exit reached message">
+<img src="docs/explosion.png" width="32%" alt="A cyborg exploding in sparks while a plasma bolt flies in from the left">
 </p>
 
-Screenshots are from VICE with the emulated cartridge, running the scripted demo build, except the last three, scenes set up from the monitor: a cyborg cut off at a pillar's edge, a medkit, and the exit. [`docs/preview.mp4`](docs/preview.mp4) is a 19-second video of the demo, with its sound.
+Screenshots are from VICE with the emulated cartridge, running the scripted demo build, except three scenes set up from the monitor: a cyborg cut off at a pillar's edge, a medkit, and the exit. [`docs/preview.mp4`](docs/preview.mp4) is a 19-second video of the demo, with its sound.
 
 ## What's in it
 
@@ -22,7 +23,8 @@ Screenshots are from VICE with the emulated cartridge, running the scripted demo
 - **Your gun**, a twin-rail blaster (original placeholder art) with light blue energy cells: sprites 0 and 1 side by side, Y-expanded, so it is 48×42 pixels in square 2×2 blocks, in front of everything. Firing kicks it down, flashes both rail tips and turns the cells yellow for 3 ticks, then a recoil frame; it bobs from side to side as you walk. It's hidden when you're destroyed.
 - **Sound** on the SID, all of it run from the 50 Hz raster interrupt. Voices 1 and 2 play a looping original tune in A minor (sawtooth bass in 16ths, pulse-wave lead with a sweeping pulse width). Voice 3 plays the effects: your shot (noise), an empty click, a cyborg's zap, getting hit, a cyborg destroyed and a door. A more important effect cuts in over a less important one. The game asks for an effect by writing one byte; the interrupt does the rest.
 - **Pickups and an exit.** Medkits (+25 health, left in place when you're at full health) and ammo crates (+10) lie around the level, and every cyborg destroyed leaves an ammo drop. You take one by walking within 3/8 of a tile of it; the border flashes yellow. The coprocessor draws them like the cyborgs, at their exact size and clipped against walls; the C64 decides which to show (the two map pickups nearest you, plus any drops) and does all the collecting. The exit is a white and cyan switch panel in the far room: face it and press fire.
-- **Combat.** Fire shoots the nearest enemy under the crosshair, unless a wall is in the way, using one round of ammo. A destroyed cyborg leaves an ammo drop (4 rounds). Cyborgs shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s. Nearer cyborgs hit more often and harder. A cyborg flashes yellow when it fires, and the border flashes red when you're hit.
+- **Combat.** Fire shoots the nearest enemy under the crosshair, unless a wall is in the way, using one round of ammo. A destroyed cyborg leaves an ammo drop (4 rounds). Cyborgs shoot back when they can see you and are within 8 tiles, after a short reaction time and then every 0.8–2.1 s: a plasma bolt that flies at about 6 tiles a second, so you can sidestep it. Nearer cyborgs aim true more often (the rest go wide) and hit harder. A cyborg flashes yellow when it fires, and the border flashes red when you're hit.
+- **Particles.** A destroyed cyborg bursts into sparks and white-hot debris that bounces across the floor and cools to red and grey; a shot that misses throws up dust where it meets the wall; a bolt trails blue sparks and bursts on walls, doors and you. The coprocessor runs up to 64 particles (gravity, bounces off floor, ceiling and walls, colour by age), projects them with the bolts and leaves out what's behind walls. The C64 plots the list into the bitmap: over a wall as colour-RAM pixels (walls never use that bit pair), over ceiling and floor as screen-RAM pixels, saving every byte it changes and putting it back before the next frame is drawn in that buffer, so unchanged columns can still be skipped. Colour RAM isn't double-buffered, so its changes are made at the flip, in the interrupt.
 - **Status bar** in the bottom character row: health, ammo and cyborgs left, drawn in a small 3×5 font. "Destroyed" at 0 health, "exit reached" at the exit; fire starts a new game.
 - **About 11 fps** (10.7 along the demo walk) on PAL while moving (8–20 depending on how much wall is on screen), with the game itself running at a steady 50 steps a second.
 
@@ -37,8 +39,8 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Owns the map, doors and enemies | Keeps a copy of the map |
 | Joystick, player movement, collision | — |
 | Door timers; enemy behaviour, movement and collision | — |
-| Each frame: sends player position, door openings and enemy positions; starts the work | Casts 120 rays with sliding doors (one per column for the distance, two more for the texture coordinate); transforms the enemies into screen space; checks line of sight to each; draws each visible cyborg's sprite image at its exact size, clipped against the walls |
-| Turns distances into wall sizes, picks textures and colours, draws every texel; picks each cyborg's pose and colour, sorts them, copies their images into sprite memory and places the sprites | — |
+| Each frame: sends player position, door openings and enemy positions; starts the work | Casts 120 rays with sliding doors (one per column for the distance, two more for the texture coordinate); transforms the enemies into screen space; checks line of sight to each and the direction to the player; draws each visible cyborg's sprite image at its exact size, clipped against the walls; moves the particles and projects them and the bolts into a list of plots |
+| Turns distances into wall sizes, picks textures and colours, draws every texel; picks each cyborg's pose and colour, sorts them, copies their images into sprite memory and places the sprites; moves the plasma bolts and asks for bursts; plots every particle | — |
 
 ### Timing (VICE, PAL, demo walk)
 
@@ -51,7 +53,8 @@ Wolf3D's source code (id Software, 1995) was used **as a reference** for the mec
 | Drawing a frame standing still (every column unchanged) | 2,800 |
 | Copying the cyborg images | about 1,800 per cyborg on screen |
 | Music and effects (in the interrupt) | about 150–300 per tick |
-| Average frame along the demo walk | 90,000 (4.6 PAL frames, **11.0 fps**) |
+| Plotting particles | about 150 each (debris from one cyborg: 30 plots) |
+| Average frame along the demo walk | 90,000 (4.6 PAL frames, **10.9 fps**) |
 
 Drawing is all C64 work, and it dominates. The coprocessor can't speed it up without drawing for the C64 (see "Where the time goes").
 
@@ -104,7 +107,7 @@ Drawing a full-height column costs about 48 × 39 = 1,900 cycles in the unrolled
 - **A narrower view**, for example 32 columns with a HUD at the side: 20% less.
 - **The coprocessor writes the bitmap** through DMA or a RAM expansion. That's how RAD Doom and the SuperCPU go fast, but it would take drawing away from the C64, which this project avoids.
 
-## Register map (protocol version 5)
+## Register map (protocol version 6)
 
 Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 
@@ -117,7 +120,7 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $08 | RW | Map address (16×16 map, index = y×16 + x) |
 | $09 | RW | Map data; a write stores the byte and moves to the next address |
 | $0D | R | Signature $A5 |
-| $0E | R | Protocol version (5) |
+| $0E | R | Protocol version (6) |
 | $0F | W | Command: $01 = cast and transform |
 | $0F | R | Status: bit 7 set while busy |
 | $10–$1F | W | How far doors 0–15 are open: 0 closed … 255 fully open |
@@ -133,6 +136,15 @@ Offsets from $DE00. The details are in [`core/copro_core.h`](core/copro_core.h).
 | $150–$157 | R | ($DF50–$DF57) VIC-II X, low 8 bits (both sprites) |
 | $158–$15F | R | ($DF58–$DF5F) VIC-II X, bit 8 |
 | $160–$167 | R | ($DF60–$DF67) Image flags: bit 7 = an image to show (on screen, in range, not wholly behind walls); bit 0 = expand both sprites 2× |
+| $170–$17F | R | ($DF70–$DF7F) Objects 0–7: direction to the player, X then Y, signed (127 = 1) |
+| $180 | W | ($DF80) Game ticks since the last cast: how far the particles move |
+| $181–$185 | W | ($DF81–$DF85) Burst position: X lo, X hi, Y lo, Y hi (8.8), height (0 floor – 255 ceiling) |
+| $186 | W | ($DF86) Start a burst there: 1 explosion, 2 dust, 3 plasma |
+| $187 | W | ($DF87) Start a burst where the last cast's centre ray met a wall |
+| $188 | W | ($DF88) Number of plasma bolts (0–4) |
+| $190–$19F | W | ($DF90–$DF9F) Bolts 0–3: X lo, X hi, Y lo, Y hi |
+| $1A0 | R/W | ($DFA0) Read: plots from the last cast (up to 80). Write: read $DFA1 from the start |
+| $1A1 | R | ($DFA1) The plots, one byte per read, 3 a plot: column (0–39), row pair (0–95), pixel (0–3) + colour × 4 |
 | $80–$CF | R | Per column: wall distance, low then high bytes (8.8 tiles) |
 | $D0–$F7 | R | Per column: map tile hit (bits 0–6); bit 7 set for a Y-facing side |
 | $100–$127 | R | ($DF00–$DF27, I/O2) Per column: texture coordinate. Bits 0–4: texel column *u* under the left half; bit 5: the right half shows *u*+1. *u* grows left to right as you look at a face, and a door's texture moves with the door |
@@ -154,6 +166,7 @@ A door sits in the middle of its tile and slides sideways as it opens.
 | `vice/` | VICE cartridge model (`copro_cart.c`) and `apply.sh`, which adds it to a VICE 3.10 source tree |
 | `c64/raycast.asm` | The game (64tass) |
 | `c64/sound.asm` | SID music and effects driver |
+| `c64/particles.asm` | Plasma bolts, particle plotting and restoring |
 | `c64/gen_tables.py` | Builds the lookup tables and textures |
 | `tools/vice_probe.py` | Runs the demo build in headless VICE through the remote monitor, times each frame and takes screenshots |
 
@@ -167,7 +180,7 @@ Character row 24 of both bitmaps is the status bar. It's redrawn into both only 
 | $2800 | Wall textures (6 KB) |
 | $4000 / $4400 / $4640 / $5800 / $6000 | Bank 1: screen A, 7 sprite slots (one blank, two per cyborg), column code, gun frames, bitmap A |
 | $7F40 | Texel rows for row pair 47 |
-| $8000 / $8400 / $8800 / $9000 / $A000 | Bank 2: screen B, 7 sprite slots, gun frames (copied at start-up), sound driver and music (the VIC sees the character ROM at $9000–$9FFF, so only the CPU uses that RAM), bitmap B |
+| $8000 / $8400 / $8800 / $9000 / $A000 | Bank 2: screen B, 7 sprite slots, gun frames (copied at start-up), sound driver, music and particle code and lists (the VIC sees the character ROM at $9000–$9FFF, so only the CPU uses that RAM), bitmap B |
 | $C000 | Texel rows for row pairs 0–31 |
 | $E000 / $F800 | Flipped textures, texel rows 32–46. These load at $A000 and are copied up at start-up |
 
@@ -213,7 +226,7 @@ make run VICE=/path/to/vice-3.10/src/x64sc
 
 In VICE, map a keyset or the numeric keypad to port 2 under *Settings → Input devices → Joystick*.
 
-Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 5) at $de00".
+Without `-copro`, or with an older cartridge, the program prints "no coprocessor (protocol 6) at $de00".
 
 ### Demo build and measurements
 
@@ -240,4 +253,5 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 - **Gameplay:** more levels, a score and level stats at the exit, more enemy types.
 - **Bigger maps and levels:** 64×64 maps with an object layer.
 - **More from the engine:** more textures, door frames on the walls beside doors, push-walls, a sprite multiplexer for more cyborgs at once.
+- **More effects:** cyborg death animations drawn by the coprocessor, distance fog and muzzle-flash lighting through the column colours, screen shake, exploding barrels.
 - **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.

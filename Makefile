@@ -12,7 +12,7 @@ GEN = c64/tables.inc c64/textures.inc c64/rowt_lo.inc c64/rowt_47.inc c64/high.i
 $(GEN) &: c64/gen_tables.py
 	python3 $< c64/tables.inc
 
-c64/raycast.prg: c64/raycast.asm c64/sound.asm $(GEN)
+c64/raycast.prg: c64/raycast.asm c64/sound.asm c64/particles.asm $(GEN)
 	64tass -C -a -B -I c64 -L c64/raycast.lst -o $@ $<
 
 run: c64/raycast.prg
