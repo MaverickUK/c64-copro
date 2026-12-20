@@ -62,7 +62,7 @@ int main(void)
        view a column spans more than one texel, so the right half shows u+1. */
     CHECK(texu(20) >= 16 && texu(20) <= 17, "u at centre %d", texu(20));
     CHECK(texu(22) > texu(20), "u grows to the right: %d %d", texu(20), texu(22));
-    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 4, "version");
+    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 5, "version");
 
     /* Half open: the door slides to the high-Y side, so the right of the
        screen (rays heading +Y) still sees it and the left sees through. */
@@ -140,6 +140,16 @@ int main(void)
     copro_write(&c, COPRO_REG_DOORS, 255);
     cast();
     CHECK(image_pixels(0) != open_px, "walking pose differs");
+    for (int sh = 3; sh <= 4; sh++) {   /* pickups: on the floor, lower */
+        copro_write(&c, COPRO_REG_POSE, sh);
+        cast();
+        CHECK(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80, "pickup %d shown", sh);
+        CHECK(image_pixels(0) > 10, "pickup %d drawn: %d", sh, image_pixels(0));
+    }
+    set88(0x20, 3.0f); set88(0x22, 2.5f);   /* close: capped to fit */
+    cast();
+    CHECK(copro_read(&c, COPRO_RES_SPRFLG, 0) == 0x81, "close pickup expanded and shown");
+    copro_write(&c, COPRO_REG_POSE, 0);
     copro_write(&c, COPRO_REG_NOBJ, 0);
     cast();
     CHECK(!(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80), "no object, no image");

@@ -50,6 +50,7 @@ TOP_LINE  = 16               ; raster line where sprites come back on
 MAXVIS    = 3                ; cyborgs drawn at once: two sprites each
                              ; (sprites 2-7; 0 and 1 are the gun)
 NSLOTS    = 7                ; sprite slots: 0 blank, 1-6 the cyborgs' images
+SOUND_CODE = $9000           ; sound driver and music
 GUN_A     = $5800            ; gun frames in bank 1, copied to bank 2
 GUN_B     = $8800            ; ($9000-$9fff shows the character ROM to the VIC)
 GUN_PTR_A = (GUN_A & $3fff) / 64
@@ -62,6 +63,14 @@ TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
 OMARGIN   = $40              ; enemies keep 0.25 tiles
 NOBJ      = 6                ; enemies
+NVOBJ     = 8                ; objects shown: the enemies, then the two
+                             ; nearest pickups
+NITEMS    = 8                ; pickups placed in the map
+SH_MEDKIT = 3                ; shapes the coprocessor draws (after poses 0-2)
+SH_AMMO   = 4
+MEDKIT_HP = 25
+CRATE_AMMO = 10
+EXIT_TILE = 5
 NDOORS    = 16
 ESPEED    = 4                ; enemy step per axis per tick (1/256 tiles)
 DETOUR    = 40               ; ticks an enemy keeps going round an obstacle
@@ -73,6 +82,8 @@ ST_DEAD   = 0                ; enemy states
 ST_IDLE   = 1
 ST_CHASE  = 2
 ST_DYING  = 3
+ST_DROP   = 4                ; destroyed, left an ammo drop
+ST_ITEM   = 5                ; objects 6-7: a pickup from the map
 
 D_CLOSED  = 0                ; door states
 D_OPENING = 1
@@ -85,7 +96,7 @@ G_CLEAR   = 2
 
 START_HP  = 100
 START_AMMO = 30
-KILL_AMMO = 4                ; ammo picked up from each cyborg destroyed
+KILL_AMMO = 4                ; ammo in the drop each cyborg leaves
 
 posx      = $10              ; 8.8 tiles
 posy      = $12
@@ -174,7 +185,7 @@ start   sei
         cmp #$a5
         bne nocop
         lda COP+$0e
-        cmp #4
+        cmp #5
         bcs found
 nocop   ldx #0
 -       lda msg_nocop,x
@@ -358,6 +369,14 @@ new_game
         sta obj_walk,x
         dex
         bpl -
+        lda #0               ; no pickups shown yet, all in place
+        sta obj_state+NOBJ
+        sta obj_state+NOBJ+1
+        ldx #NITEMS-1
+        lda #1
+-       sta item_live,x
+        dex
+        bpl -
 
         lda #$80             ; player at (2.5, 2.5) facing east
         sta posx
@@ -415,6 +434,7 @@ frame_start
 st_loop lda gstate
         bne +
         jsr input
+        jsr pickups
         jmp st_logic
 +       jsr restart_check    ; game over: wait for fire
 st_logic
@@ -460,9 +480,10 @@ send    lda posx
         sta COP+$10,x
         dex
         bpl -
-        lda #NOBJ
+        jsr pick_items
+        lda #NVOBJ
         sta COP+$06
-        ldx #NOBJ-1
+        ldx #NVOBJ-1
 -       txa
         asl a
         asl a
@@ -475,6 +496,12 @@ send    lda posx
         sta COP+$22,y
         lda obj_yh,x
         sta COP+$23,y
+        cpx #NOBJ            ; pickups: their shape is set already
+        bcs ++
+        lda #SH_AMMO         ; a drop
+        ldy obj_state,x
+        cpy #ST_DROP
+        beq +
         lda obj_walk,x       ; pose: stand, left leg up, stand, right leg up
         lsr a
         lsr a
@@ -482,6 +509,8 @@ send    lda posx
         and #3
         tay
         lda walk_pose,y
++       sta obj_shape,x
++       lda obj_shape,x
         sta COP2+$28,x
         dex
         bpl -
@@ -824,7 +853,7 @@ spr_obj lda obj_state,x
         inc nvis
 spr_next
         inx
-        cpx #NOBJ
+        cpx #NVOBJ
         bne spr_obj
 spr_sort                     ; insertion sort of ord[] by depth, nearest first
         ldx #0
@@ -940,8 +969,14 @@ spr_assign
         iny
         cpy #127
         bne -
-        ldy idx              ; colour from the enemy's state
-        lda obj_state,y
+        ldy idx              ; pickups: colour by shape
+        lda obj_shape,y
+        cmp #SH_MEDKIT
+        bcc +
+        tay
+        lda shape_col-SH_MEDKIT,y
+        jmp sc_set
++       lda obj_state,y      ; cyborgs: colour from the state
         cmp #ST_DYING
         bne sc_live
         lda obj_timer,y
@@ -1026,6 +1061,162 @@ gs_frame
 
 gun_bob_x .char 0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3, -3, -3, -2, -1
 gun_bob_y .byte 0, 1, 2, 3, 3, 3, 2, 1, 0, 1, 2, 3, 3, 3, 2, 1
+
+;
+; Objects 6 and 7 show the two pickups nearest the player (tiles apart on
+; X plus on Y), so the eight the coprocessor draws are enough.
+pick_items
+        lda #$ff
+        sta best_d
+        sta best_d+1
+        sta best_i
+        sta best_i+1
+        ldx #NITEMS-1
+pi_loop lda item_live,x
+        beq pi_next
+        lda item_x,x
+        sec
+        sbc posx+1
+        bcs +
+        eor #$ff
+        adc #1
++       sta t
+        lda item_y,x
+        sec
+        sbc posy+1
+        bcs +
+        eor #$ff
+        adc #1
++       clc
+        adc t
+        cmp best_d
+        bcs pi_2nd
+        ldy best_d           ; nearest so far: the old nearest is second
+        sty best_d+1
+        ldy best_i
+        sty best_i+1
+        sta best_d
+        stx best_i
+        jmp pi_next
+pi_2nd  cmp best_d+1
+        bcs pi_next
+        sta best_d+1
+        stx best_i+1
+pi_next dex
+        bpl pi_loop
+        ldx #1
+pi_set  ldy best_i,x
+        bmi pi_none
+        lda #$80             ; in the middle of its tile
+        sta obj_xl+NOBJ,x
+        sta obj_yl+NOBJ,x
+        lda item_x,y
+        sta obj_xh+NOBJ,x
+        lda item_y,y
+        sta obj_yh+NOBJ,x
+        lda item_kind,y
+        sta obj_shape+NOBJ,x
+        tya
+        sta obj_item+NOBJ,x
+        lda #ST_ITEM
+        bne +
+pi_none lda #0
++       sta obj_state+NOBJ,x
+        dex
+        bpl pi_set
+        rts
+
+; Every step: take any pickup (a cyborg's drop or one from the map) within
+; 3/8 of a tile. A medkit stays if health is full.
+pickups ldx #NVOBJ-1
+pk_loop lda obj_state,x
+        cmp #ST_DROP
+        bcc pk_next
+        lda posx
+        sec
+        sbc obj_xl,x
+        sta t
+        lda posx+1
+        sbc obj_xh,x
+        jsr pk_near
+        bcs pk_next
+        lda posy
+        sec
+        sbc obj_yl,x
+        sta t
+        lda posy+1
+        sbc obj_yh,x
+        jsr pk_near
+        bcs pk_next
+        jsr take
+pk_next dex
+        bpl pk_loop
+        rts
+
+; A (hi), t (lo): a signed 8.8 distance. C clear if under 3/8 of a tile.
+pk_near cmp #$ff
+        bne +
+        lda t                ; negative: negate the low byte
+        eor #$ff
+        clc
+        adc #1
+        bcs pk_far           ; exactly -1.0
+        sta t
+        lda #0
++       cmp #0
+        bne pk_far
+        lda t
+        cmp #$60
+        rts
+pk_far  sec
+        rts
+
+; X = object: take the pickup it shows.
+take    lda obj_shape,x
+        cmp #SH_MEDKIT
+        bne tk_ammo
+        lda health
+        cmp #START_HP
+        bcs tk_no            ; full health: leave it
+        adc #MEDKIT_HP
+        cmp #START_HP+1
+        bcc +
+        lda #START_HP
++       sta health
+        jmp tk_done
+tk_ammo lda #KILL_AMMO       ; a cyborg's drop, or a crate
+        cpx #NOBJ
+        bcc +
+        lda #CRATE_AMMO
++       clc
+        adc ammo
+        cmp #100
+        bcc +
+        lda #99
++       sta ammo
+tk_done lda #0
+        sta obj_state,x
+        cpx #NOBJ
+        bcc +
+        ldy obj_item,x
+        sta item_live,y
++       lda #1
+        sta hud_dirty
+        lda #SFX_PICK
+        sta sfx_req
+        lda #7               ; yellow flash in the border
+        sta $d020
+        lda #3
+        sta flash
+tk_no   rts
+
+; Pickups in the map: tile X, tile Y, shape.
+item_x    .byte 13, 14,  1,  7, 12,  2, 10,  6
+item_y    .byte  4,  1, 10, 12, 12, 14, 14,  4
+item_kind .byte SH_AMMO, SH_MEDKIT, SH_MEDKIT, SH_AMMO, SH_MEDKIT, SH_AMMO, SH_AMMO, SH_AMMO
+        .cerror * - item_kind != NITEMS, "item table"
+best_d    .fill 2
+best_i    .fill 2
 
 ; Sprite slots 1 + 2k (top) and 2 + 2k (bottom) of bank A, for cyborg k.
 img_lo  .byte <(SPRITES_A + 64), <(SPRITES_A + 192), <(SPRITES_A + 320), <(SPRITES_A + 448)
@@ -1217,7 +1408,16 @@ use_or_shoot
         ora probe
         tay
         lda map,y
-        cmp #$40
+        cmp #EXIT_TILE       ; the exit switch: level done
+        bne +
+        lda #G_CLEAR
+        sta gstate
+        lda #1               ; show the message
+        sta hud_dirty
+        lda #SFX_EXIT
+        sta sfx_req
+        rts
++       cmp #$40
         bcc shoot
         cmp #$60
         bcs shoot
@@ -1247,7 +1447,16 @@ shoot   lda ammo             ; out of ammo: just a click
 -       cpx nvis
         beq shot_done
         ldy ord,x
-        lda vis_h,y          ; half its width on screen, plus a little slack
+        lda vis_obj,y        ; only live cyborgs can be hit
+        sty idx
+        tay
+        lda obj_state,y
+        ldy idx
+        cmp #ST_IDLE
+        beq +
+        cmp #ST_CHASE
+        bne shot_next
++       lda vis_h,y          ; half its width on screen, plus a little slack
         sty idx
         tay
         lda spr_hit,y
@@ -1289,17 +1498,9 @@ shot_hit
         sta sfx_req
         lda #24
         sta obj_timer,y
-        lda ammo             ; pick up its ammo
-        clc
-        adc #KILL_AMMO
-        cmp #100
-        bcc +
-        lda #99
-+       sta ammo
         dec cyborgs
-        bne shot_done
-        lda #G_CLEAR         ; that was the last one
-        sta gstate
+        lda #1
+        sta hud_dirty
 shot_done
         rts
 
@@ -1384,10 +1585,10 @@ door_occupied
         cmp door_tile,x
         beq dr_occ
         ldy #NOBJ-1
--       lda obj_state,y
+-       lda obj_state,y      ; live cyborgs only: drops don't block
         beq +
         cmp #ST_DYING
-        beq +
+        bcs +
         lda obj_yh,y
         asl a
         asl a
@@ -1448,7 +1649,7 @@ en_loop lda obj_state,x
         bne en_next
         dec obj_timer,x
         bne en_next
-        lda #ST_DEAD
+        lda #ST_DROP         ; it leaves an ammo drop
         sta obj_state,x
 en_next dex
         bpl en_loop
@@ -1911,7 +2112,7 @@ hud_tmpl .text " health 000   ammo 00   cyborgs 0"
         .fill 40 - (* - hud_tmpl), $20
 msg_dead .text "   destroyed - press fire to restart"
         .fill 40 - (* - msg_dead), $20
-msg_clear .text "   sector clear - fire to play again"
+msg_clear .text "   exit reached - fire to play again"
         .fill 40 - (* - msg_clear), $20
         .enc "none"
 hud_cols .byte 0             ; screen RAM colours: labels light grey,
@@ -1963,20 +2164,23 @@ LEFT  = $fb
 RIGHT = $f7
 SHOOT = $ef
 NONE  = $ff
-demo_script                  ; east, south, west, open the door, go through,
-                             ; turn to face the cyborgs and fire
+demo_script                  ; east, south (past an ammo crate), west, open the
+                             ; door, go through,
+                             ; turn to face the cyborgs and fire, then walk over
+                             ; what they drop
         .byte UP, 68, RIGHT, 21, UP, 51, RIGHT, 21, UP, 51
         .byte LEFT, 21, NONE, 5, SHOOT, 2, NONE, 50, UP, 45
         .byte LEFT, 21, NONE, 40
         .byte SHOOT, 2, NONE, 30, SHOOT, 2, NONE, 30, SHOOT, 2, NONE, 30
         .byte RIGHT, 30, SHOOT, 2, NONE, 30, LEFT, 30
+        .byte UP, 36, NONE, 25   ; walk over a drop
         .byte NONE, 1, 0, 0
 
 ; --------------------------------------------------------------------------
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor (protocol 4) at $de00", 0
+        .text "no coprocessor (protocol 5) at $de00", 0
         .enc "none"
 
 ; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
@@ -1996,7 +2200,7 @@ map     .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
         .byte 1,0,0,0,0,0,0,0,0,1,0,2,0,2,0,1
         .byte 1,1,1,$53,1,1,1,1,$54,1,0,0,0,2,0,1
         .byte 1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1
-        .byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+        .byte 1,1,1,1,1,1,1,1,1,1,1,1,5,1,1,1
 
 ; Enemy spawn points (8.8 tiles).
 ; x: [7.5, 5.0, 12.5, 13.5, 4.5, 12.5]
@@ -2008,6 +2212,7 @@ spawn_yh .byte $08, $0b, $02, $09, $0e, $0c
 
 state_col .byte 0, 3, 2, 7   ; dead, idle (cyan), chase (red), dying
 dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
+shape_col .byte 2, 7         ; medkit red cross, ammo yellow rounds
 bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
 pair_tab  .byte 12, 48, 192 ; cyborg k: sprites 2k + 2 and 2k + 3
 ; Pose by walk phase: stand, left leg up, stand, right leg up.
@@ -2020,11 +2225,11 @@ door_open   .fill NDOORS
 door_state  .fill NDOORS
 door_timer  .fill NDOORS
 door_tile   .fill NDOORS
-obj_xl      .fill NOBJ
-obj_xh      .fill NOBJ
-obj_yl      .fill NOBJ
-obj_yh      .fill NOBJ
-obj_state   .fill NOBJ
+obj_xl      .fill NVOBJ
+obj_xh      .fill NVOBJ
+obj_yl      .fill NVOBJ
+obj_yh      .fill NVOBJ
+obj_state   .fill NVOBJ
 obj_timer   .fill NOBJ
 obj_side    .fill NOBJ
 obj_detour  .fill NOBJ
@@ -2032,6 +2237,9 @@ obj_detaxis .fill NOBJ
 obj_atk     .fill NOBJ       ; ticks until it may shoot
 obj_fire    .fill NOBJ       ; ticks of muzzle flash left
 obj_walk    .fill NOBJ       ; counts moves: bits 3-4 are the walk phase
+obj_shape   .fill NVOBJ      ; shape sent to the coprocessor
+obj_item    .fill NVOBJ      ; objects 6-7: which pickup they show
+item_live   .fill NITEMS     ; pickups not yet taken
 gun_anim    .fill 1          ; ticks of firing animation left
 gun_step    .fill 1          ; counts player moves, for the bob
 hud_buf     .fill 40
@@ -2058,8 +2266,6 @@ old_dhi     .fill 80
 old_tile    .fill 80
 old_tex     .fill 80
 
-        .include "sound.asm"
-        .include "sound.inc"
         .cerror * > TEXTURES, "code runs into the textures"
 
 ; --------------------------------------------------------------------------
@@ -2101,6 +2307,11 @@ col_b_r #colcode BITMAP_B + 160
         * = GUN_A
         .include "gun.inc"
         .cerror * > BITMAP_A, "gun frames overlap bitmap A"
+
+        * = SOUND_CODE       ; RAM the VIC can't see (character ROM there)
+        .include "sound.asm"
+        .include "sound.inc"
+        .cerror * > BITMAP_B, "sound runs into bitmap B"
 
         * = ROWT_47
         .include "rowt_47.inc"

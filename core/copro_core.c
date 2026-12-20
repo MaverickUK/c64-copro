@@ -259,8 +259,47 @@ static int cyborg(float u, float v, int pose)
     return 0;
 }
 
-#define CYB_HEIGHT  0.75f   /* of a wall */
-#define CYB_ASPECT  0.55f   /* width / height, in hi-res pixels */
+/* Pickups, on the floor. Medkit: light grey case, black edge, a cross in
+   the sprite colour (red). Ammo: a black-banded crate with rounds in the
+   sprite colour (yellow) standing out of the top. */
+static int medkit(float u, float v)
+{
+    const float au = fabsf(u);
+    if (au > 0.88f || v < 0.10f || v > 0.90f) return 3;
+    if ((au < 0.16f && v > 0.22f && v < 0.78f) || (au < 0.50f && v > 0.40f && v < 0.60f))
+        return 2;
+    return 1;
+}
+
+static int ammo(float u, float v)
+{
+    const float au = fabsf(u);
+    if (v < 0.34f) {                                         /* rounds */
+        if (au > 0.80f) return 0;
+        const float k = (u + 0.80f) * 1.875f;                /* 3 rounds */
+        const float f = k - floorf(k);
+        if (f < 0.15f || f > 0.85f) return 0;
+        return v < 0.12f && (f < 0.35f || f > 0.65f) ? 0 : 2; /* pointed */
+    }
+    if (au > 0.90f || v > 0.92f || (v > 0.34f && v < 0.42f)) return 3;
+    if (v > 0.60f && v < 0.68f) return 3;                     /* band */
+    return 1;
+}
+
+/* Shapes by pose value: 0-2 cyborg standing / left leg up / right leg up,
+   3 medkit, 4 ammo. Height in walls, width / height in hi-res pixels. */
+#define SHAPE_MEDKIT 3
+#define SHAPE_AMMO   4
+static const float shape_height[5] = { 0.75f, 0.75f, 0.75f, 0.22f, 0.26f };
+static const float shape_aspect[5] = { 0.55f, 0.55f, 0.55f, 1.40f, 1.20f };
+
+static int shape(int s, float u, float v)
+{
+    if (s == SHAPE_MEDKIT) return medkit(u, v);
+    if (s == SHAPE_AMMO) return ammo(u, v);
+    return cyborg(u, v, s);
+}
+
 #define WALL_PIX    240.0f  /* wall height in pixels at 1 tile (C64: 4 * 60) */
 #define VIEW_TOP    51      /* raster line of the first row of the view */
 #define HORIZON_PX  96      /* view row of the horizon */
@@ -272,14 +311,17 @@ static int cyborg(float u, float v, int pose)
 static void sprite_image(copro_t *c, int i, float sx, float depth)
 {
     uint8_t *img = c->img[i];
-    float fh = CYB_HEIGHT * WALL_PIX / depth;               /* pixels tall */
-    const int m = fh > SPR_ROWS ? 2 : 1;                     /* expanded? */
-    const int pose = c->regs[COPRO_REG_POSE + i] % 3;
+    const int s = c->regs[COPRO_REG_POSE + i] % 5;
+    const float aspect = shape_aspect[s];
+    float fh = shape_height[s] * WALL_PIX / depth;           /* pixels tall */
+    /* Expanded when too tall (42 rows) or too wide (12 MC pixels = 24) */
+    const int m = (fh > SPR_ROWS || fh * aspect > 24.0f) ? 2 : 1;
     int any = 0;
 
     if (fh > SPR_ROWS * 2) fh = SPR_ROWS * 2;               /* sprite limit */
+    if (fh * aspect > 48.0f) fh = 48.0f / aspect;
     const float rows = fh / m;                               /* sprite rows */
-    const float half_w = CYB_ASPECT * fh / 4.0f / m;         /* in MC pixels */
+    const float half_w = aspect * fh / 4.0f / m;             /* in MC pixels */
     const int left = (int)floorf(sx) - 12 * m;               /* hi-res x */
     const float floor_px = HORIZON_PX + WALL_PIX / 2.0f / depth;
     int by = (int)lrintf(VIEW_TOP + floor_px) - 21 * m;
@@ -298,7 +340,7 @@ static void sprite_image(copro_t *c, int i, float sx, float depth)
         for (int y = 0; y < SPR_ROWS; y++) {
             const float fy = y + 0.5f - (SPR_ROWS - rows);   /* bottom aligned */
             if (fy < 0) continue;
-            const int p = cyborg(u, fy / rows, pose);
+            const int p = shape(s, u, fy / rows);
             if (!p) continue;
             any = 1;
             const int byte = (y < 21 ? 0 : 63) + (y % 21) * 3 + x / 4;
