@@ -969,7 +969,7 @@ sc_set  sta sh_col,x
         jmp spr_assign
 
 ;
-; The player's gun: sprites 0 and 1 side by side, Y-expanded, in front of
+; The player's gun (a twin-rail blaster): sprites 0 and 1 side by side, Y-expanded, in front of
 ; the cyborgs. It bobs while you walk and kicks when you fire.
 gun_sprites
         lda gstate
@@ -994,7 +994,7 @@ gs_frame
         clc
         adc #1
         sta sh_ptr+1
-        ldx #12              ; mid grey, yellow while firing
+        ldx #14              ; energy cells light blue, yellow while firing
         cpy #2
         bne +
         ldx #7
