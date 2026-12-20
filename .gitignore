@@ -1,7 +1,6 @@
 *.prg
 *.lst
 c64/tables.inc
-c64/sprites.inc
 c64/textures.inc
 c64/rowt_*.inc
 c64/high.inc

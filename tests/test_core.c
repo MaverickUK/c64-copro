@@ -18,6 +18,16 @@ static float objd(int i) { return (copro_read(&c, 0x50 + i, 0) | copro_read(&c, 
 static int objf(int i) { return copro_read(&c, 0x60 + i, 0); }
 static int texu(int col) { return copro_read(&c, COPRO_RES_TEXCOL + col, 0) & 31; }
 static int texd(int col) { return copro_read(&c, COPRO_RES_TEXCOL + col, 0) >> 5; }
+static int image_pixels(int i)
+{
+    int n = 0;
+    copro_write(&c, COPRO_REG_IMGSEL, i);
+    for (int k = 0; k < COPRO_IMG_BYTES; k++) {
+        const int b = copro_read(&c, COPRO_RES_IMGDATA, 0);
+        for (int p = 0; p < 4; p++) n += ((b >> (2 * p)) & 3) != 0;
+    }
+    return n;
+}
 static void cast(void) { copro_run(&c, copro_write(&c, COPRO_REG_CMD, COPRO_CMD_CAST)); }
 
 int main(void)
@@ -52,7 +62,7 @@ int main(void)
        view a column spans more than one texel, so the right half shows u+1. */
     CHECK(texu(20) >= 16 && texu(20) <= 17, "u at centre %d", texu(20));
     CHECK(texu(22) > texu(20), "u grows to the right: %d %d", texu(20), texu(22));
-    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 3, "version");
+    CHECK(copro_read(&c, COPRO_REG_VERSION, 0) == 4, "version");
 
     /* Half open: the door slides to the high-Y side, so the right of the
        screen (rays heading +Y) still sees it and the left sees through. */
@@ -107,6 +117,32 @@ int main(void)
     cast();
     CHECK((tile(22) & 0x7F) == 0x40, "quarter open door still hit");
     CHECK(texu(22) < closed_u, "door texture slides: %d -> %d", closed_u, texu(22));
+
+    /* Sprite images: one cyborg 3.5 tiles ahead, then the same one partly
+       behind the closed door at (5, 2). */
+    set88(COPRO_REG_POSX, 2.5f);
+    set88(COPRO_REG_POSY, 2.5f);
+    copro_write(&c, COPRO_REG_ANGLE, 0);
+    copro_write(&c, COPRO_REG_NOBJ, 1);
+    copro_write(&c, COPRO_REG_DOORS, 255);
+    set88(0x20, 6.0f); set88(0x22, 3.2f);
+    cast();
+    int open_px = image_pixels(0);
+    CHECK(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80, "image shown");
+    CHECK(open_px > 40, "image drawn: %d pixels", open_px);
+    CHECK(copro_read(&c, COPRO_RES_SPRBY, 0) - copro_read(&c, COPRO_RES_SPRTY, 0) == 21 *
+          ((copro_read(&c, COPRO_RES_SPRFLG, 0) & 1) + 1), "sprites stacked");
+    copro_write(&c, COPRO_REG_DOORS, 0);
+    cast();
+    int closed_px = image_pixels(0);
+    CHECK(closed_px > 0 && closed_px < open_px, "clipped by the door: %d of %d", closed_px, open_px);
+    copro_write(&c, COPRO_REG_POSE, 1);
+    copro_write(&c, COPRO_REG_DOORS, 255);
+    cast();
+    CHECK(image_pixels(0) != open_px, "walking pose differs");
+    copro_write(&c, COPRO_REG_NOBJ, 0);
+    cast();
+    CHECK(!(copro_read(&c, COPRO_RES_SPRFLG, 0) & 0x80), "no object, no image");
 
     printf(failures ? "%d failure(s)\n" : "all core tests passed\n", failures);
     return failures != 0;

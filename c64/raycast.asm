@@ -13,7 +13,7 @@
 ;
 ; Memory (KERNAL and BASIC switched out):
 ;   $0801-$27ff  code and small tables, $2800 textures
-;   $4000 screen A, $4400 sprites A, $4b40 column code, $6000 bitmap A,
+;   $4000 screen A, $4400 sprites A, $4640 column code, $6000 bitmap A,
 ;   $7f40 texel rows for row pair 47
 ;   $8000 screen B, $8400 sprites B, $a000 bitmap B
 ;   $c000 texel rows 0-31
@@ -28,7 +28,7 @@ BITMAP_B  = $a000
 SPRITES_A = $4400
 SPRITES_B = $8400
 SPR_PTR0  = (SPRITES_A & $3fff) / 64
-CODE_COLS = $4b40
+CODE_COLS = $4640
 TEXTURES  = $2800            ; below the code's limit; 6 KB
 FLIPPED   = $e000            ; the same textures upside down
 FLIP_PAGES = (FLIPPED - TEXTURES) >> 8
@@ -48,8 +48,7 @@ MAXTICKS  = 6                ; game steps caught up per drawn frame, at most
 BAR_LINE  = 51 + 192         ; raster line where the status bar starts
 TOP_LINE  = 16               ; raster line where sprites come back on
 MAXVIS    = 4                ; cyborgs drawn at once: two sprites each
-NSLOTS    = 29               ; sprite frames: see gen_tables.py
-WALK_SLOT = 15               ; first walking frame
+NSLOTS    = 9                ; sprite slots: 0 blank, 1-8 hardware sprites 0-7
 
 TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
@@ -106,6 +105,7 @@ hud_dirty = $58
 cur_en    = $59              ; sprites shown this frame (off over the bar)
 irq_a2    = $5a
 irq_x2    = $5b
+sp        = $5c              ; sprite slot being filled
 cbase     = $23              ; column code for this buffer and screen half
 jv        = $25              ; entry into the column code
 pp        = $27              ; exit: where the rts goes
@@ -166,7 +166,7 @@ start   sei
         cmp #$a5
         bne nocop
         lda COP+$0e
-        cmp #3
+        cmp #4
         bcs found
 nocop   ldx #0
 -       lda msg_nocop,x
@@ -194,12 +194,17 @@ mv_dst  sta FLIPPED,x
         dey
         bne mv_src
 
-        ldx #0               ; sprite frames into bank B too
+        ldx #0               ; sprite slots empty in both banks: the
+        lda #0               ; coprocessor's images are copied in per frame
 -       .for p := 0, p < NSLOTS * 64, p += $100
-        lda SPRITES_A+p,x
+        .if p + $100 > NSLOTS * 64   ; last part: stop at the column code
+        cpx #<(NSLOTS * 64)
+        bcs +
+        .endif
+        sta SPRITES_A+p,x
         sta SPRITES_B+p,x
         .next
-        inx
++       inx
         bne -
 
         lda #$a7             ; random seed (never 0)
@@ -450,6 +455,14 @@ send    lda posx
         sta COP+$22,y
         lda obj_yh,x
         sta COP+$23,y
+        lda obj_walk,x       ; pose: stand, left leg up, stand, right leg up
+        lsr a
+        lsr a
+        lsr a
+        and #3
+        tay
+        lda walk_pose,y
+        sta COP2+$28,x
         dex
         bpl -
         rts
@@ -767,49 +780,13 @@ spr_obj lda obj_state,x
         sta dhi
         lda COP+$50,x
         sta dlo
-        lda COP+$48,x        ; screen X: keep -24 .. 343
-        beq spr_on           ; 0-255
-        cmp #1
-        beq +
-        cmp #$ff
-        bne spr_next
-        lda COP+$40,x        ; -24 .. -1
-        cmp #232
-        bcc spr_next
-        ldy #0               ; column 0
-        jmp spr_col
-+       lda COP+$40,x        ; 256 .. 343
-        cmp #88
-        bcs spr_next
-        cmp #64              ; 320 and over: column 39
-        bcc +
-        ldy #39
-        jmp spr_col
-+       lsr a                ; (256 + lo) / 8
-        lsr a
-        lsr a
-        ora #32
-        tay
-        jmp spr_col
-spr_on  lda COP+$40,x
-        lsr a
-        lsr a
-        lsr a
-        tay
-spr_col lda dlo              ; behind the wall in its centre column?
-        cmp COP+$80,y
-        lda dhi
-        sbc COP+$a8,y
-        bcs spr_next
+        lda COP2+$60,x       ; an image to show? (the coprocessor has already
+        bpl spr_next         ; cleared what is behind walls)
         lda dhi
         sta t
         lda dlo
         jsr halfh_of
-        sta t2               ; halfh
-        tay
-        lda spr_frame,y
-        cmp #$ff             ; too small to draw
-        beq spr_next
+        sta t2               ; h2, for the hit test
         ldy nvis
         lda t2
         sta vis_h,y
@@ -866,7 +843,9 @@ srt_inc inc k
 srt_done
 
         ; cyborg k (nearest first) <- vis entry ord[k]: sprite 2k is its
-        ; top half, 2k+1 its bottom half
+        ; top half, 2k+1 its bottom half. The coprocessor gave the position
+        ; and the image; the C64 picks the four nearest, sets the registers
+        ; and copies the images into this buffer's sprite slots.
         lda #0
         sta sh_en
         sta sh_msb
@@ -880,76 +859,65 @@ spr_assign
         bne ++
 +       rts
 +       stx k
-        ldy ord,x
-        sty idx              ; vis entry
-        lda vis_h,y
-        tay                  ; Y = h2
-        ldx idx
-        lda vis_sxlo,x       ; x = screen x + 24 - half sprite width
-        clc
-        adc #24
-        sta t
-        lda vis_sxhi,x
-        adc #0
-        sta t2
-        lda t
-        sec
-        sbc spr_hw,y
-        sta t
-        lda t2
-        sbc #0
-        bmi spr_skip         ; off the left edge
-        cmp #2
-        bcs spr_skip
-        sta t2
-        ldx k
         lda pair_tab,x
         sta dlo              ; this pair's bits in the sprite registers
+        lda img_lo,x         ; its sprite slots in the back buffer
+        sta sp
+        lda img_hi,x
+        ldy back
+        beq +
+        clc
+        adc #>(SPRITES_B - SPRITES_A)
++       sta sp+1
+        ldy ord,x
+        lda vis_obj,y
+        sta idx              ; object
+        tay
         txa
         asl a
         tax                  ; X = top sprite
-        lda t
+        lda COP2+$50,y
         sta sh_x,x
         sta sh_x+1,x
-        lda t2
+        lda COP2+$58,y
         beq +
         lda sh_msb
         ora dlo
         sta sh_msb
-+       lda spr_exp,y
-        beq +
++       lda COP2+$60,y
+        lsr a
+        bcc +
         lda sh_xexp
         ora dlo
         sta sh_xexp
         lda sh_yexp
         ora dlo
         sta sh_yexp
-+       lda spr_frame,y
-        asl a
-        sta t                ; 2 * figure
++       lda COP2+$40,y
+        sta sh_y,x
+        lda COP2+$48,y
+        sta sh_y+1,x
+        txa
         clc
         adc #SPR_PTR0+1
-        sta sh_ptr,x         ; top half
-        lda spr_ty,y         ; feet on the floor line
-        sta sh_y,x
-        lda spr_by,y
-        sta sh_y+1,x
-        ldy idx              ; bottom half: legs in this step of the walk
-        lda vis_obj,y
-        tay
-        lda obj_walk,y
-        lsr a
-        lsr a
-        lsr a
-        and #3
-        tay
-        lda t
-        clc
-        adc walk_ptr,y
+        sta sh_ptr,x
+        adc #1
         sta sh_ptr+1,x
+        tya                  ; the image: 63 bytes per sprite
+        sta COP2+$30
+        ldy #0
+-       lda COP2+$31
+        sta (sp),y
+        iny
+        cpy #63
+        bne -
+        ldy #64
+-       lda COP2+$31
+        sta (sp),y
+        iny
+        cpy #127
+        bne -
         ldy idx              ; colour from the enemy's state
-        lda vis_obj,y
-        tay
         lda obj_state,y
         cmp #ST_DYING
         bne sc_live
@@ -973,10 +941,13 @@ sc_set  sta sh_col,x
         lda sh_en
         ora dlo
         sta sh_en
-spr_skip
         ldx k
         inx
         jmp spr_assign
+
+; Sprite slots 1 + 2k (top) and 2 + 2k (bottom) of bank A, for cyborg k.
+img_lo  .byte <(SPRITES_A + 64), <(SPRITES_A + 192), <(SPRITES_A + 320), <(SPRITES_A + 448)
+img_hi  .byte >(SPRITES_A + 64), >(SPRITES_A + 192), >(SPRITES_A + 320), >(SPRITES_A + 448)
 
 ; --------------------------------------------------------------------------
 ; Input, movement and collision: all on the C64.
@@ -1211,7 +1182,13 @@ shot_next
         inx
         jmp -
 shot_hit
-        lda vis_obj,y
+        lda vis_dlo,y        ; its middle hidden by the wall in the centre?
+        cmp COP+$80+20
+        lda vis_dhi,y
+        sbc COP+$a8+20
+        bcc +
+        jmp shot_next
++       lda vis_obj,y
         tay
         lda #ST_DYING
         sta obj_state,y
@@ -1482,23 +1459,28 @@ dir_step
         ldy #$ff
         rts
 
-; A (lo), Y (hi) = signed distance. A = 0 under 1/16 tile, 1 under 3/4,
+; A (lo), Y (hi) = signed distance. A = 0 under 1/16 tile, 1 under 2
+; tiles (close enough: cyborgs stop there and shoot, like Wolf3D's guards),
 ; 2 further.
 axis_class
         cpy #0
         beq ac_pos
+        cpy #1
+        beq ac_small
         cpy #$ff
+        beq ac_neg
+        cpy #$fe             ; -2 .. -1: under 2 tiles unless exactly -2
         bne ac_far
-        eor #$ff             ; negative: magnitude = -value
-        clc
-        adc #1
-        beq ac_far           ; exactly -256
-ac_pos  cmp #$10
-        bcc ac_tiny
-        cmp #$c0
-        bcc ac_small
+        cmp #0
+        bne ac_small
 ac_far  lda #2
         rts
+ac_neg  eor #$ff             ; -1 .. 0: magnitude = -value
+        clc
+        adc #1
+        beq ac_small         ; exactly -1
+ac_pos  cmp #$10
+        bcc ac_tiny
 ac_small
         lda #1
         rts
@@ -1891,7 +1873,7 @@ demo_script                  ; east, south, west, open the door, go through,
 
         .enc "screen"
 msg_nocop
-        .text "no coprocessor (protocol 3) at $de00", 0
+        .text "no coprocessor (protocol 4) at $de00", 0
         .enc "none"
 
 ; 16 x 16 map: 0 empty, $01-$3f wall, $40-$4f door 0-15 crossed east-west,
@@ -1925,8 +1907,8 @@ state_col .byte 0, 3, 2, 7   ; dead, idle (cyan), chase (red), dying
 dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
 bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
 pair_tab  .byte 3, 12, 48, 192
-; Bottom-half frame by walk phase: stand, left leg up, stand, right leg up.
-walk_ptr  .byte SPR_PTR0+2, SPR_PTR0+WALK_SLOT, SPR_PTR0+2, SPR_PTR0+WALK_SLOT+1
+; Pose by walk phase: stand, left leg up, stand, right leg up.
+walk_pose .byte 0, 1, 0, 2
 
         .include "tables.inc"
 
@@ -1998,10 +1980,7 @@ colcode .macro bm
         rts
         .endm
 
-        * = SPRITES_A
-        .include "sprites.inc"
-        .cerror * != SPRITES_A + NSLOTS * 64, "NSLOTS"
-        .cerror * > CODE_COLS, "sprite frames overlap the column code"
+        .cerror SPRITES_A + NSLOTS * 64 > CODE_COLS, "sprite slots overlap the column code"
 
         * = CODE_COLS
 col_a_l #colcode BITMAP_A

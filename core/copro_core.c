@@ -30,8 +30,13 @@ uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value)
             return 0;
         case COPRO_REG_CMD:
             return value;
+        case COPRO_REG_IMGSEL:
+            c->img_sel = value & (COPRO_OBJECTS - 1);
+            c->img_pos = 0;
+            return 0;
         default:
-            if (reg < 0x40) {           /* inputs; results are read-only */
+            /* inputs; results are read-only */
+            if (reg < 0x40 || (reg >= COPRO_REG_POSE && reg < COPRO_REG_POSE + COPRO_OBJECTS)) {
                 c->regs[reg] = value;
             }
             return 0;
@@ -40,6 +45,21 @@ uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value)
 
 uint8_t copro_read(copro_t *c, uint16_t reg, int busy)
 {
+    if (reg == COPRO_RES_IMGDATA) {
+        const uint8_t v = c->img[c->img_sel][c->img_pos];
+        if (c->img_pos < COPRO_IMG_BYTES - 1) {
+            c->img_pos++;
+        }
+        return v;
+    }
+    return copro_peek(c, reg, busy);
+}
+
+uint8_t copro_peek(copro_t *c, uint16_t reg, int busy)
+{
+    if (reg == COPRO_RES_IMGDATA) {
+        return c->img[c->img_sel][c->img_pos];
+    }
     switch (reg) {
         case COPRO_REG_MAPADDR: return c->map_addr;
         case COPRO_REG_MAPDATA: return c->map[c->map_addr];
@@ -207,6 +227,94 @@ static int line_clear(const copro_t *c, float ax, float ay, float bx, float by)
     return 1;
 }
 
+/* ---------------------------------------------------------------------
+   Enemy sprites. The cyborg is a shape in (u, v): u -1..1 across, v 0..1
+   from head to feet. Values: 0 transparent, 1 armour, 2 accent (the
+   sprite's own colour, which the C64 sets from the enemy's state),
+   3 black. Original placeholder art. */
+static int cyborg(float u, float v, int pose)
+{
+    const float au = fabsf(u);
+    if (v < 0.15f && au < 0.32f) {                          /* head */
+        return (v > 0.05f && v < 0.10f) ? 2 : 1;            /* visor */
+    }
+    if (v >= 0.15f && v < 0.185f && au < 0.17f) return 3;   /* neck */
+    if (v >= 0.185f && v < 0.50f && au < 0.62f - (v - 0.185f) * 0.55f) {
+        if (v < 0.25f && au > 0.34f) return 2;              /* shoulders */
+        if (au < 0.17f && v > 0.27f && v < 0.35f) return 2; /* power core */
+        return 1;
+    }
+    if (v >= 0.20f && v < 0.50f && au > 0.66f && au < 1.0f) /* arms */
+        return (v > 0.33f && v < 0.36f) ? 3 : 1;            /* elbows */
+    if (u > 0.66f && v >= 0.50f && v < 0.58f) return 2;      /* arm cannon */
+    if (u < -0.66f && v >= 0.50f && v < 0.55f) return 3;     /* hand */
+    if (v >= 0.50f && v < 0.56f && au < 0.50f) return 3;     /* belt */
+    {   /* legs: when walking, the lifted one is bent and ends higher */
+        const float lift = ((pose == 1 && u < 0) || (pose == 2 && u > 0)) ? 0.07f : 0.0f;
+        if (v >= 0.56f && v < 0.95f - lift && au > 0.17f && au < 0.50f)
+            return (v > 0.72f - lift && v < 0.76f - lift) ? 2 : 1;   /* knees */
+        if (v >= 0.95f - lift && v <= 1.0f - lift && au > 0.17f && au < 0.60f)
+            return 3;                                        /* boots */
+    }
+    return 0;
+}
+
+#define CYB_HEIGHT  0.75f   /* of a wall */
+#define CYB_ASPECT  0.55f   /* width / height, in hi-res pixels */
+#define WALL_PIX    240.0f  /* wall height in pixels at 1 tile (C64: 4 * 60) */
+#define VIEW_TOP    51      /* raster line of the first row of the view */
+#define HORIZON_PX  96      /* view row of the horizon */
+#define SPR_ROWS    42      /* two sprites stacked */
+
+/* Draw object i at its exact size into two stacked 12 x 21 multicolour
+   sprites, feet on the floor line, with every pixel column that is behind
+   the C64's wall in that screen column left empty. */
+static void sprite_image(copro_t *c, int i, float sx, float depth)
+{
+    uint8_t *img = c->img[i];
+    float fh = CYB_HEIGHT * WALL_PIX / depth;               /* pixels tall */
+    const int m = fh > SPR_ROWS ? 2 : 1;                     /* expanded? */
+    const int pose = c->regs[COPRO_REG_POSE + i] % 3;
+    int any = 0;
+
+    if (fh > SPR_ROWS * 2) fh = SPR_ROWS * 2;               /* sprite limit */
+    const float rows = fh / m;                               /* sprite rows */
+    const float half_w = CYB_ASPECT * fh / 4.0f / m;         /* in MC pixels */
+    const int left = (int)floorf(sx) - 12 * m;               /* hi-res x */
+    const float floor_px = HORIZON_PX + WALL_PIX / 2.0f / depth;
+    int by = (int)lrintf(VIEW_TOP + floor_px) - 21 * m;
+    if (by > 250) by = 250;
+
+    memset(img, 0, COPRO_IMG_BYTES);
+    for (int x = 0; x < 12; x++) {
+        /* Screen column under this pixel column: is the wall nearer? */
+        const int hx = left + (2 * x + 1) * m;
+        if (hx < 0 || hx >= 320) continue;
+        const int col = hx / 8;
+        const int wall = c->regs[COPRO_RES_DISTLO + col] | c->regs[COPRO_RES_DISTHI + col] << 8;
+        if (wall <= depth * 256.0f) continue;
+        const float u = (x + 0.5f - 6.0f) / half_w;
+        if (fabsf(u) > 1.0f) continue;
+        for (int y = 0; y < SPR_ROWS; y++) {
+            const float fy = y + 0.5f - (SPR_ROWS - rows);   /* bottom aligned */
+            if (fy < 0) continue;
+            const int p = cyborg(u, fy / rows, pose);
+            if (!p) continue;
+            any = 1;
+            const int byte = (y < 21 ? 0 : 63) + (y % 21) * 3 + x / 4;
+            img[byte] |= (uint8_t)(p << (6 - 2 * (x % 4)));
+        }
+    }
+    {
+        const int vx = left + 24;
+        c->regs[COPRO_RES_SPRXLO + i] = (uint8_t)vx;
+        c->regs[COPRO_RES_SPRXHI + i] = (uint8_t)((vx >> 8) & 1);
+        c->regs[COPRO_RES_SPRBY + i] = (uint8_t)by;
+        c->regs[COPRO_RES_SPRTY + i] = (uint8_t)(by - 21 * m);
+        c->regs[COPRO_RES_SPRFLG + i] = (uint8_t)((any && vx > 0 && vx < 344 ? 0x80 : 0) | (m == 2));
+    }
+}
+
 /* Camera-space position of each object: where it is across the screen,
    how far away along the view, and whether the player can see it. */
 static void objects(copro_t *c, float px, float py,
@@ -218,6 +326,7 @@ static void objects(copro_t *c, float px, float py,
 
     for (int i = 0; i < COPRO_OBJECTS; i++) {
         int sx = 0, depth = 0, flags = 0;
+        c->regs[COPRO_RES_SPRFLG + i] = 0;      /* no image unless drawn */
         if (i < n) {
             const float ox = fixed88(c, COPRO_REG_OBJS + 4 * i);
             const float oy = fixed88(c, COPRO_REG_OBJS + 4 * i + 2);
@@ -232,6 +341,9 @@ static void objects(copro_t *c, float px, float py,
                 depth = (int)(ty * 256.0f + 0.5f);
                 if (depth > 0xFFFF) depth = 0xFFFF;
                 flags |= 0x80;
+                if (ty > 0.3f && ty < 16.0f) {
+                    sprite_image(c, i, x, ty);
+                }
             }
             if (line_clear(c, px, py, ox, oy)) {
                 flags |= 0x40;

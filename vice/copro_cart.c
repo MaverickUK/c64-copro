@@ -36,6 +36,7 @@ static uint8_t copro_io_peek(uint16_t addr);
 static int copro_io_dump(void);
 static uint8_t copro_io2_read(uint16_t addr);
 static void copro_io2_store(uint16_t addr, uint8_t value);
+static uint8_t copro_io2_peek(uint16_t addr);
 
 static io_source_t copro_device = {
     CARTRIDGE_NAME_COPRO,   /* name of the device */
@@ -64,7 +65,7 @@ static io_source_t copro_device2 = {
     copro_io2_store,
     NULL,
     copro_io2_read,
-    copro_io2_read,
+    copro_io2_peek,
     copro_io_dump,
     CARTRIDGE_COPRO,
     IO_PRIO_NORMAL,
@@ -112,9 +113,15 @@ static uint8_t copro_io2_read(uint16_t addr)
     return copro_read(&copro, (uint16_t)(0x100 | (addr & 0xff)), copro_is_busy());
 }
 
+/* The monitor's view: reading the image port here must not advance it. */
+static uint8_t copro_io2_peek(uint16_t addr)
+{
+    return copro_peek(&copro, (uint16_t)(0x100 | (addr & 0xff)), copro_is_busy());
+}
+
 static uint8_t copro_io_peek(uint16_t addr)
 {
-    return copro_read(&copro, (uint8_t)addr, copro_is_busy());
+    return copro_peek(&copro, (uint8_t)addr, copro_is_busy());
 }
 
 static int copro_io_dump(void)

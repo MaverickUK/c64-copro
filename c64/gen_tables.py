@@ -31,7 +31,6 @@ Outputs (next to the first argument, tables.inc):
                   pairs 32-46 ($f800); loaded at $a000 and copied up
     rowt_lo.inc   texel-row tables for row pairs 0-31 ($c000)
     rowt_47.inc   row pair 47 ($7f40)
-    sprites.inc   enemy sprite frames ($4400, copied to $8400)
 """
 import math
 import os
@@ -158,108 +157,15 @@ def rowt(r):
 
 
 # ------------------------------------------------------------------ sprites
-# Enemy: a cyborg, original placeholder art, drawn procedurally at seven
-# heights as multicolour sprites (12 pixels wide; 01 armour = $d025,
-# 10 accent = the sprite's own colour, which shows its state, 11 black =
-# $d026). A cyborg is two sprites stacked, so it can be up to 42 rows tall,
-# or 84 with the VIC's expansion. It stands on the floor: 0.75 of a wall.
-# Sprite slots: see sprite_frames().
-CYB_HEIGHT = 0.75
-WALK_SLOT = 1 + 2 * 7                              # first walking frame
-
-def shape(u, v, pose=0):
-    au = abs(u)
-    if v < 0.15 and au < 0.32:                       # head
-        if 0.05 < v < 0.10:
-            return 2                                 # visor
-        return 1
-    if 0.15 <= v < 0.185 and au < 0.17:
-        return 3                                     # neck
-    if 0.185 <= v < 0.50 and au < 0.62 - (v - 0.185) * 0.55:   # torso
-        if v < 0.25 and au > 0.34:
-            return 2                                 # shoulder pads
-        if au < 0.17 and 0.27 < v < 0.35:
-            return 2                                 # power core
-        return 1
-    if 0.20 <= v < 0.50 and 0.66 < au < 1.0:         # arms, black elbows
-        return 3 if 0.33 < v < 0.36 else 1
-    if u > 0.66 and 0.50 <= v < 0.58:                # arm cannon
-        return 2
-    if u < -0.66 and 0.50 <= v < 0.55:
-        return 3                                     # hand
-    if 0.50 <= v < 0.56 and au < 0.50:
-        return 3                                     # belt
-    # Legs. Walking (pose 1: left leg lifted, pose 2: right): the lifted
-    # leg is bent, so it ends higher and its knee light rides up with it.
-    lift = 0.07 if (pose == 1 and u < 0) or (pose == 2 and u > 0) else 0.0
-    if 0.56 <= v < 0.95 - lift and 0.17 < au < 0.50:
-        return 2 if 0.72 - lift < v < 0.76 - lift else 1
-    if 0.95 - lift <= v <= 1.0 - lift and 0.17 < au < 0.60:
-        return 3                                     # boots
-    return 0
+# The coprocessor draws the enemy sprites (core/copro_core.c). The C64 only
+# needs how wide one is on screen for its hit test: a cyborg is 0.75 of a
+# wall tall (at most 84 pixels, the height of two expanded sprites) and
+# 0.55 as wide as it is tall.
 
 
-def figure(h, w, pose=0):
-    return [[shape((x + 0.5) / w * 2 - 1, (y + 0.5) / h, pose) for x in range(w)]
-            for y in range(h)]
-
-
-FIGS = [10, 14, 19, 24, 30, 36, 42]
-def width(h):
-    return max(3, min(12, round(h * 12 / 42)))
-
-
-
-def mc_rows(rows, w):
-    """Rows of pixel values -> 3 bytes each, figure centred in 12 pixels."""
-    out = []
-    x0 = (12 - w) // 2
-    for r in rows:
-        bits = 0
-        for x in range(12):
-            p = r[x - x0] if x0 <= x < x0 + w else 0
-            bits = bits << 2 | p
-        out += [bits >> 16, bits >> 8 & 255, bits & 255]
-    return out
-
-
-def sprite_frames():
-    """Slot 0 blank; per figure f: 1 + 2f top, 2 + 2f bottom standing;
-    then 15 + 2f and 16 + 2f the bottom with the left or right leg lifted.
-    Only the legs move, and they are always in the bottom sprite."""
-    def halves(g, w):
-        bottom = g[-21:]
-        top = g[:-21] if len(g) > 21 else []
-        blank = [[0] * w]
-        return (mc_rows(blank * (21 - len(top)) + top, w) + [0],
-                mc_rows(blank * (21 - len(bottom)) + bottom, w) + [0])
-    data = [0] * 64
-    walk = []
-    for h in FIGS:
-        w = width(h)
-        top, bottom = halves(figure(h, w), w)
-        data += top + bottom
-        for pose in (1, 2):
-            walk += halves(figure(h, w, pose), w)[1]
-    return data + walk
-
-
-def pick(h2):
-    """Figure, expansion, half sprite width, half figure width for hits,
-    Y of the bottom sprite (its last row on the floor line) and of the top."""
-    fh = CYB_HEIGHT * 4 * h2                       # the wall is 4 * h2 pixels
-    if fh < 7:
-        return 0xFF, 0, 0, 0, 0, 0
-    if fh <= 42:
-        f = min(range(len(FIGS)), key=lambda i: abs(FIGS[i] - fh))
-        e = 0
-    else:
-        f = min(range(len(FIGS)), key=lambda i: abs(FIGS[i] - min(42, fh / 2)))
-        e = 1
-    m = 2 if e else 1
-    floor = 51 + 2 * HORIZON + 2 * min(h2, 56)     # raster of the floor line
-    by = floor - 21 * m
-    return f, e, 12 * m, width(FIGS[f]) * m + 2, by, by - 21 * m
+def spr_hit(h2):
+    fh = min(84, 0.75 * 4 * h2)
+    return min(255, round(0.55 * fh / 2) + 2)
 
 
 # ---------------------------------------------------------------- HUD font
@@ -320,9 +226,7 @@ def main():
     t += byte_lines("slot_hi", [(s * 32) >> 8 for s in range(64)])
     t += byte_lines("hud_font", hud_font(), "64 glyphs by screen code")
     t += byte_lines("ff_column", [0xFF] * 32, "clears rows to ceiling/floor")
-    picks = [pick(h) for h in range(MAXH2 + 1)]
-    for i, name in enumerate(("spr_frame", "spr_exp", "spr_hw", "spr_hit", "spr_by", "spr_ty")):
-        t += byte_lines(name, [p[i] for p in picks], "by h2")
+    t += byte_lines("spr_hit", [spr_hit(h) for h in range(MAXH2 + 1)], "half width on screen, by h2")
     open(out, "w").write("\n".join(t) + "\n")
 
     x = head[:]
@@ -343,8 +247,6 @@ def main():
         h += byte_lines("", rowt(i), f"row pair {i}")
     open(os.path.join(d, "high.inc"), "w").write("\n".join(h) + "\n")
 
-    s = head + byte_lines("sprite_frames", sprite_frames(), f"blank + {len(FIGS)} cyborgs x 2, heights {FIGS}")
-    open(os.path.join(d, "sprites.inc"), "w").write("\n".join(s) + "\n")
 
 
 if __name__ == "__main__":

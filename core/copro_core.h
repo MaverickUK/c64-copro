@@ -7,7 +7,7 @@
  * I/O1 ($DE00-$DEFF) and 256-511 for I/O2 ($DF00-$DFFF), and copro_run()
  * when a command byte arrives.
  *
- * Register map (offsets from $DE00), protocol version 3:
+ * Register map (offsets from $DE00), protocol version 4:
  *
  *   $00-$01  W   player X, 8.8 fixed point, in map tiles (lo, hi)
  *   $02-$03  W   player Y, 8.8 fixed point
@@ -36,6 +36,22 @@
  *                bits 0-4: u, the texel column (0-31) under the column's
  *                left half; bit 5: the right half shows texel u+1 (else u).
  *                u grows from left to right as you look at a face.
+ *   $128-$12F W  ($DF28) object 0-7 pose: 0 standing, 1 left leg up,
+ *                2 right leg up
+ *   $130      W  ($DF30) select object 0-7's sprite image; restarts $DF31
+ *   $131      R  ($DF31) image data, 126 bytes in a row: the top sprite's
+ *                63 bytes, then the bottom sprite's 63 (multicolour:
+ *                01 = $D025, 10 = sprite colour, 11 = $D026)
+ *   $140-$147 R  ($DF40) object: VIC Y of the top sprite
+ *   $148-$14F R  ($DF48) object: VIC Y of the bottom sprite
+ *   $150-$157 R  ($DF50) object: VIC X of both sprites, low byte
+ *   $158-$15F R  ($DF58) object: VIC X, bit 8
+ *   $160-$167 R  ($DF60) object: bit 7 an image to show (in front, big
+ *                enough, not all behind walls); bit 0 X/Y expansion on
+ *
+ * The coprocessor draws each enemy as two stacked multicolour sprites at
+ * its exact size, standing on the floor, and clears every pixel column
+ * that is behind the wall the C64 draws in that screen column.
  *
  * Map tiles: 0 empty, $01-$3F wall, $40-$4F door 0-15 with its face on
  * the tile's X middle (you pass through it east-west), $50-$5F door 0-15
@@ -48,7 +64,7 @@
 #include <stdint.h>
 
 #define COPRO_SIGNATURE   0xA5
-#define COPRO_VERSION     0x03
+#define COPRO_VERSION     0x04
 #define COPRO_COLUMNS     40
 #define COPRO_MAP_W       16
 #define COPRO_MAP_H       16
@@ -75,6 +91,15 @@
 #define COPRO_RES_DISTHI  0xA8
 #define COPRO_RES_TILE    0xD0
 #define COPRO_RES_TEXCOL  0x100  /* I/O2 */
+#define COPRO_REG_POSE    0x128
+#define COPRO_REG_IMGSEL  0x130
+#define COPRO_RES_IMGDATA 0x131
+#define COPRO_RES_SPRTY   0x140
+#define COPRO_RES_SPRBY   0x148
+#define COPRO_RES_SPRXLO  0x150
+#define COPRO_RES_SPRXHI  0x158
+#define COPRO_RES_SPRFLG  0x160
+#define COPRO_IMG_BYTES   126
 
 #define COPRO_CMD_CAST    0x01
 
@@ -85,6 +110,8 @@ typedef struct copro_s {
     uint8_t regs[512];      /* what the C64 sees at $DE00-$DFFF */
     uint8_t map[COPRO_MAP_W * COPRO_MAP_H];
     uint8_t map_addr;
+    uint8_t img[COPRO_OBJECTS][COPRO_IMG_BYTES];   /* sprite images */
+    uint8_t img_sel, img_pos;
 } copro_t;
 
 void    copro_reset(copro_t *c);
@@ -92,6 +119,8 @@ void    copro_reset(copro_t *c);
    The host then calls copro_run() (at once in VICE; on core 1 on the RP2350). */
 uint8_t copro_write(copro_t *c, uint16_t reg, uint8_t value);
 uint8_t copro_read(copro_t *c, uint16_t reg, int busy);
+/* As copro_read, without the side effect of reading the image port. */
+uint8_t copro_peek(copro_t *c, uint16_t reg, int busy);
 void    copro_run(copro_t *c, uint8_t cmd);
 
 #endif
