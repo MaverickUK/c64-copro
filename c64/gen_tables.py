@@ -133,12 +133,37 @@ def tile_style(tile):
     return WALLS.get(tile, WALLS[1])
 
 
-tex_page, scr_col = [], []
+# Light: level 0 is lit by the muzzle flash, 1 is normal, 2 and 3 are
+# fogged (further away), each a step along these ramps. Fog goes towards
+# dark grey (the ceiling), the flash towards warm white.
+FOG = {WHITE: LGREY, LGREY: GREY, GREY: DGREY, DGREY: DGREY, BLACK: DGREY,
+       LBLUE: BLUE, BLUE: DGREY, CYAN: LBLUE, LGREEN: GREEN, GREEN: DGREY,
+       YELLOW: ORANGE, ORANGE: BROWN, BROWN: DGREY, RED: BROWN, LRED: RED,
+       PURPLE: DGREY}
+LIGHT = {WHITE: WHITE, LGREY: WHITE, GREY: LGREY, DGREY: GREY, BLACK: BLACK,
+         LBLUE: CYAN, BLUE: LBLUE, CYAN: WHITE, LGREEN: WHITE, GREEN: LGREEN,
+         YELLOW: WHITE, ORANGE: YELLOW, BROWN: ORANGE, RED: LRED, LRED: YELLOW,
+         PURPLE: LRED}
+
+
+def lit_level(c, level):
+    if level == 0:
+        return LIGHT[c]
+    for _ in range(level - 1):
+        c = FOG[c]
+    return c
+
+
+STYLES = list(WALLS.values()) + [DOOR]
+tex_page, style_of, fog_col = [], [], []
 for b in range(256):
-    name, lit, dark = tile_style(b & 0x7F)
-    main, shade = dark if b & 0x80 else lit
-    tex_page.append((TEX_BASE >> 8) + 8 * [t[0] for t in TEXTURES].index(name))
-    scr_col.append(main << 4 | shade)
+    style = tile_style(b & 0x7F)
+    tex_page.append((TEX_BASE >> 8) + 8 * [t[0] for t in TEXTURES].index(style[0]))
+    style_of.append((STYLES.index(style) * 2 + (b >> 7)) * 4)
+for style in STYLES:
+    for main, shade in (style[1], style[2]):
+        for level in range(4):
+            fog_col.append(lit_level(main, level) << 4 | lit_level(shade, level))
 
 # ---------------------------------------------------------- texel row tables
 # rowt[r][h2]: texel row (0-31) shown on row pair r when the wall's half
@@ -351,7 +376,8 @@ def main():
     t += byte_lines("far_tab", [h2_for(i / 16) for i in range(256)], "h2 for distance >> 4")
     t += byte_lines("cos_tab", [round(127 * math.cos(2 * math.pi * i / 256)) for i in range(256)])
     t += byte_lines("tex_page", tex_page, "texture page by tile | side << 7")
-    t += byte_lines("scr_col", scr_col, "screen RAM colours by tile | side << 7")
+    t += byte_lines("style_of", style_of, "tile | side << 7 -> its row of fog_col (x 4)")
+    t += byte_lines("fog_col", fog_col, "screen RAM colours by style, side and light level")
     t += byte_lines("slot_lo", [(s * 32) & 255 for s in range(64)], "texture column offset")
     t += byte_lines("slot_hi", [(s * 32) >> 8 for s in range(64)])
     t += byte_lines("hud_font", hud_font(), "64 glyphs by screen code")

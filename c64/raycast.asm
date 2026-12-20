@@ -38,8 +38,10 @@ HIGH_STASH = $a000           ; where $e000-$ff7f loads
 ROWT_47   = $7f40
 COLRAM    = $d800
 
+FOG_FAR   = 8                ; tiles: anything further is fogged the most
 CEIL_COL  = 11               ; dark grey
 FLOOR_COL = 12               ; grey
+FOG_COL   = 11               ; dark grey: the floor's far rows
 ROWPAIRS  = 96
 HORIZON   = 48               ; first row pair below the horizon
 HALF      = 48               ; row pairs above (and below) the horizon
@@ -260,15 +262,26 @@ new_game
         sta SCREEN_B+$2e8,x
         inx
         bne -
-        ldx #0               ; 0-11, floor on rows 12-23, black on row 24
--       lda #CEIL_COL
-        sta COLRAM,x
-        sta COLRAM+$e0,x
-        lda #FLOOR_COL
-        sta COLRAM+$1e0,x
-        sta COLRAM+$2c0,x
-        inx
-        bne -
+        lda #<COLRAM         ; colour RAM: ceiling and floor, a colour per row
+        sta fxp
+        lda #>COLRAM
+        sta fxp+1
+        ldx #0
+-       lda row_col,x
+        ldy #39
+-       sta (fxp),y
+        dey
+        bpl -
+        lda fxp
+        clc
+        adc #40
+        sta fxp
+        bcc +
+        inc fxp+1
++       inx
+        cpx #24
+        bne --
+        ldx #0
         lda #$ff
 -       sta BITMAP_A+$1f00,x
         sta BITMAP_B+$1f00,x
@@ -401,6 +414,7 @@ new_game
         sta demo_left
         sta nvis
         sta flash
+        sta light_req
         sta gun_anim
         sta sh_en
         sta ticks
@@ -455,6 +469,11 @@ st_logic
         dec steps
         bne st_loop
 steps_done
+        lda light_req        ; muzzle flash: this frame and the next, fading
+        sta lit
+        beq +
+        dec light_req
++
         lda hud_dirty
         beq +
         jsr hud_update
@@ -468,6 +487,9 @@ steps_done
         jsr fx_restore       ; last particles in this buffer: gone
         jsr draw
 draw_done
+        ldy lit              ; cyborgs and pickups lit by the flash too
+        lda armour_col,y
+        sta sh_armour
         jsr fx_plot          ; this frame's particles and bolts
         jsr sprites
 frame_done
@@ -581,6 +603,8 @@ irq     sta irq_a
         sta $d017
         lda sh_en
         sta cur_en
+        lda sh_armour
+        sta $d025
         lda back
         eor #1
         sta back
@@ -637,7 +661,15 @@ bank_bits .byte 2, 1
 ; Otherwise the wall is drawn outwards from the horizon, and rows that were
 ; wall in this buffer last time and are now ceiling or floor are cleared.
 
-draw    ldx #39
+draw    ldy back             ; a different muzzle light from this buffer's
+        ldx #0               ; last frame: every column's colours to check
+        lda lit
+        cmp last_lit,y
+        beq +
+        sta last_lit,y
+        inx
++       stx relit
+        ldx #39
 dr_col  stx col
         txa
         ldy back
@@ -658,8 +690,12 @@ dr_col  stx col
         lda COP2,x
         cmp old_tex,y
         bne dr_new
-        jmp dc_next
-dr_new  lda COP+$80,x
+        lda relit            ; same wall: only the light can have changed
+        beq +
+        jsr light_column
++       jmp dc_next
+dr_new  jsr light_column
+        lda COP+$80,x
         sta old_dlo,y
         lda COP+$a8,x
         sta old_dhi,y
@@ -668,15 +704,7 @@ dr_new  lda COP+$80,x
         sta old_tex,y
         lda COP+$d0,x
         sta old_tile,y
-        tay                  ; tile | side: colours for this buffer's cells
-        lda scr_col,y
-        ldy bcol
-        cmp old_col,y
-        beq +
-        sta old_col,y
-        jsr colour_column
-        ldx col
-+       lda COP+$80,x        ; distance -> h2
+        lda COP+$80,x        ; distance -> h2
         jsr h2_of
         sta h2
         cmp #HALF+1
@@ -776,6 +804,32 @@ sp_none rts
 sp_go   jmp (jv)
 
 ; A = colours (main << 4 | shade) for the 24 cells of column col.
+; X = column, bcol = its index for this buffer: set its screen RAM
+; colours from the tile, the side, the fog by distance and the muzzle light.
+; Returns X = column, Y = bcol.
+light_column
+        ldy COP+$a8,x        ; fog by distance, less the muzzle flash
+        cpy #FOG_FAR
+        bcc +
+        ldy #FOG_FAR
++       lda fog_of,y
+        sec
+        sbc lit
+        bcs +
+        lda #0
++       ldy COP+$d0,x        ; tile | side
+        ora style_of,y
+        tay
+        lda fog_col,y
+        ldy bcol
+        cmp old_col,y
+        beq +
+        sta old_col,y
+        jsr colour_column
+        ldx col
+        ldy bcol
++       rts
+
 colour_column
         ldx col
         ldy back
@@ -1465,6 +1519,8 @@ shoot   lda ammo             ; out of ammo: just a click
         sta $d020
         lda #3
         sta flash
+        lda #2               ; light the walls for the next two frames
+        sta light_req
         ldx #0
 -       cpx nvis
         beq shot_miss
@@ -2286,6 +2342,18 @@ sh_x        .fill 8
 sh_y        .fill 8
 sh_ptr      .fill 8
 sh_col      .fill 8
+sh_armour   .byte 15         ; $D025 for the frame being drawn
+lit         .byte 0          ; this frame's muzzle light: 0, 1 or 2 steps
+light_req   .byte 0          ; frames of it still to come
+last_lit    .byte 0, 0       ; lit as each buffer last drew it
+relit       .byte 0          ; set: it differs this time
+armour_col  .byte 15, 1, 1   ; by lit: light grey, white
+; fog level (1 normal .. 3) by distance in whole tiles, up to FOG_FAR
+; colour RAM (ceiling and floor) by row: the floor darkens to the horizon
+row_col     .fill 12, CEIL_COL
+            .byte FOG_COL, FOG_COL
+            .fill 10, FLOOR_COL
+fog_of      .byte 1, 1, 1, 1, 2, 2, 2, 2, 3
 sh_en       .fill 1
 sh_msb      .fill 1
 sh_xexp     .fill 1

@@ -436,12 +436,9 @@ fo_cram ldx back             ; colour RAM: listed for the flip
         sta fx_chi,x
         lda fx_t
         sta fx_cnew,x
-        lda #CEIL_COL        ; what it goes back to
-        ldy fx_cell
-        cpy #12
-        bcc fc_old
-        lda #FLOOR_COL
-fc_old  sta fx_cold,x
+        ldy fx_cell          ; what it goes back to
+        lda row_col,y
+        sta fx_cold,x
 fc_done rts
 
 ; (fxp),Y = (it AND NOT fx_t2) OR fx_t, saving it first.
