@@ -209,6 +209,67 @@ def hud_font():
     return out
 
 
+# ---------------------------------------------------------------------- gun
+# The player's blaster (original placeholder art): two multicolour sprites
+# side by side, Y-expanded, so each pixel is 2x2 on screen and the gun is
+# 48x42. "." clear, "L" light grey ($D025), "M" the sprite colour (mid
+# grey, yellow while firing), "B" black ($D026).
+GUN = """
+........................
+........................
+........................
+..........BBBB..........
+.........BMLLMB.........
+.........BBBBBB.........
+.........BLLLMB.........
+.........BLLLMB.........
+........BBBBBBBB........
+........BLLLLMMB........
+........BLBLBMBB........
+........BLLLLMMB........
+.......BBBBBBBBBB.......
+.......BLLLLLMMMB.......
+......BLLLLLLMMMMB......
+...BBBBLLLBBLMMMBBBB....
+..BMMMMBLLBBLMMBMMMMB...
+.BMMLMMMBLLLLMMBMLMMMB..
+.BMMLMMMMBLLMMBMMLMMMMB.
+BMMMMMMMMBLLMMBMMMMMMMMB
+BMMMMMMMMBLLMMBMMMMMMMMB
+""".split()
+
+FLASH = """
+.........M...M..........
+..........M.MM.M........
+.........MMMMMM.........
+.......M..MMMM..M.......
+..........MMMM..........
+""".split()
+
+
+def gun_frames():
+    """Idle; firing (kicked down 2, flash above, body without the sprite
+    colour, which is yellow then); recoil (down 1)."""
+    def down(rows, n):
+        return ["." * 24] * n + rows[:21 - n]
+    fire = [r.replace("M", "L") for r in down(GUN, 2)]
+    for y, r in enumerate(FLASH):
+        fire[y] = "".join(f if f != "." else g for f, g in zip(r, fire[y]))
+    frames = [GUN, fire, down(GUN, 1)]
+    out = []
+    for f in frames:
+        for half in (0, 12):
+            spr = []
+            for row in f:
+                for b in range(3):
+                    v = 0
+                    for x in range(4):
+                        v = v << 2 | ".LMB".index(row[half + b * 4 + x])
+                    spr.append(v)
+            out += spr + [0]
+    return out
+
+
 # -------------------------------------------------------------------- write
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "tables.inc"
@@ -246,6 +307,9 @@ def main():
     for i in range(32, 47):
         h += byte_lines("", rowt(i), f"row pair {i}")
     open(os.path.join(d, "high.inc"), "w").write("\n".join(h) + "\n")
+
+    g = head + byte_lines("gun_frames", gun_frames(), "3 frames x (left, right) sprites")
+    open(os.path.join(d, "gun.inc"), "w").write("\n".join(g) + "\n")
 
 
 

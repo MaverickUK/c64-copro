@@ -47,8 +47,16 @@ UNIT      = 22               ; bytes of column code per pair of row pairs
 MAXTICKS  = 6                ; game steps caught up per drawn frame, at most
 BAR_LINE  = 51 + 192         ; raster line where the status bar starts
 TOP_LINE  = 16               ; raster line where sprites come back on
-MAXVIS    = 4                ; cyborgs drawn at once: two sprites each
-NSLOTS    = 9                ; sprite slots: 0 blank, 1-8 hardware sprites 0-7
+MAXVIS    = 3                ; cyborgs drawn at once: two sprites each
+                             ; (sprites 2-7; 0 and 1 are the gun)
+NSLOTS    = 7                ; sprite slots: 0 blank, 1-6 the cyborgs' images
+GUN_A     = $5800            ; gun frames in bank 1, copied to bank 2
+GUN_B     = $8800            ; ($9000-$9fff shows the character ROM to the VIC)
+GUN_PTR_A = (GUN_A & $3fff) / 64
+GUN_PTR_B = (GUN_B & $3fff) / 64
+GUN_Y     = BAR_LINE - 42 - 4 ; gun sits on the status bar, bobbing down
+                             ; at most 3 lines (the bar interrupt is late)
+GUN_TICKS = 10               ; firing animation: 3 ticks flash, then recoil
 
 TURN      = 3                ; angle units per tick (256 = full turn)
 MARGIN    = $50              ; player keeps 0.31 tiles from walls
@@ -193,6 +201,16 @@ mv_dst  sta FLIPPED,x
         inc mv_dst + 2
         dey
         bne mv_src
+
+        ldx #0               ; gun frames into bank 2 as well
+-       lda GUN_A,x
+        sta GUN_B,x
+        lda GUN_A+$80,x
+        sta GUN_B+$80,x
+        lda GUN_A+$100,x     ; 6 frames: 384 bytes
+        sta GUN_B+$100,x
+        inx
+        bpl -
 
         ldx #0               ; sprite slots empty in both banks: the
         lda #0               ; coprocessor's images are copied in per frame
@@ -354,6 +372,7 @@ new_game
         sta demo_left
         sta nvis
         sta flash
+        sta gun_anim
         sta sh_en
         sta ticks
         sta flip_req
@@ -851,6 +870,7 @@ srt_done
         sta sh_msb
         sta sh_xexp
         sta sh_yexp
+        jsr gun_sprites
         ldx #0
 spr_assign
         cpx nvis
@@ -875,7 +895,8 @@ spr_assign
         tay
         txa
         asl a
-        tax                  ; X = top sprite
+        adc #2
+        tax                  ; X = top sprite (2k + 2)
         lda COP2+$50,y
         sta sh_x,x
         sta sh_x+1,x
@@ -899,7 +920,7 @@ spr_assign
         sta sh_y+1,x
         txa
         clc
-        adc #SPR_PTR0+1
+        adc #SPR_PTR0-1      ; slots 2k + 1, 2k + 2
         sta sh_ptr,x
         adc #1
         sta sh_ptr+1,x
@@ -945,6 +966,65 @@ sc_set  sta sh_col,x
         inx
         jmp spr_assign
 
+;
+; The player's gun: sprites 0 and 1 side by side, Y-expanded, in front of
+; the cyborgs. It bobs while you walk and kicks when you fire.
+gun_sprites
+        lda gstate
+        cmp #G_DEAD
+        bne +
+        rts                  ; destroyed: no gun
++       ldy #0               ; frame 0: idle
+        lda gun_anim
+        beq gs_frame
+        ldy #2               ; frame 1: firing
+        cmp #GUN_TICKS-2
+        bcs gs_frame
+        ldy #4               ; frame 2: recoil
+gs_frame
+        tya
+        clc
+        adc #GUN_PTR_A
+        ldx back             ; the frames' address differs between the banks
+        beq +
+        adc #(GUN_PTR_B - GUN_PTR_A) & $ff
++       sta sh_ptr
+        clc
+        adc #1
+        sta sh_ptr+1
+        ldx #12              ; mid grey, yellow while firing
+        cpy #2
+        bne +
+        ldx #7
++       stx sh_col
+        stx sh_col+1
+        lda gun_step         ; bob with the walk
+        lsr a
+        and #15
+        tax
+        lda gun_bob_x,x
+        clc
+        adc #24 + 160 - 24
+        sta sh_x
+        clc
+        adc #24
+        sta sh_x+1
+        lda gun_bob_y,x
+        clc
+        adc #GUN_Y
+        sta sh_y
+        sta sh_y+1
+        lda sh_en
+        ora #3
+        sta sh_en
+        lda sh_yexp
+        ora #3
+        sta sh_yexp
+        rts
+
+gun_bob_x .char 0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3, -3, -3, -2, -1
+gun_bob_y .byte 0, 1, 2, 3, 3, 3, 2, 1, 0, 1, 2, 3, 3, 3, 2, 1
+
 ; Sprite slots 1 + 2k (top) and 2 + 2k (bottom) of bank A, for cyborg k.
 img_lo  .byte <(SPRITES_A + 64), <(SPRITES_A + 192), <(SPRITES_A + 320), <(SPRITES_A + 448)
 img_hi  .byte >(SPRITES_A + 64), >(SPRITES_A + 192), >(SPRITES_A + 320), >(SPRITES_A + 448)
@@ -953,6 +1033,10 @@ img_hi  .byte >(SPRITES_A + 64), >(SPRITES_A + 192), >(SPRITES_A + 320), >(SPRIT
 ; Input, movement and collision: all on the C64.
 
 input
+        lda gun_anim         ; firing animation runs down
+        beq +
+        dec gun_anim
++
         .if DEMO
         jsr demo_joy
         .else
@@ -994,7 +1078,8 @@ input
         rts
 
 ; A = direction relative to the view angle.
-move    clc
+move    inc gun_step         ; the gun bobs as you walk
+        clc
         adc angle
         sta mang
         tay
@@ -1144,6 +1229,8 @@ shoot   lda ammo             ; out of ammo: nothing happens
         bne +
         rts
 +       dec ammo
+        lda #GUN_TICKS
+        sta gun_anim
         lda #1
         sta hud_dirty
         lda #1               ; white flash in the border
@@ -1906,7 +1993,7 @@ spawn_yh .byte $08, $0b, $02, $09, $0e, $0c
 state_col .byte 0, 3, 2, 7   ; dead, idle (cyan), chase (red), dying
 dying_col .byte 1, 7, 1, 8, 1, 7, 2, 0
 bit_tab   .byte 1, 2, 4, 8, 16, 32, 64, 128
-pair_tab  .byte 3, 12, 48, 192
+pair_tab  .byte 12, 48, 192 ; cyborg k: sprites 2k + 2 and 2k + 3
 ; Pose by walk phase: stand, left leg up, stand, right leg up.
 walk_pose .byte 0, 1, 0, 2
 
@@ -1929,6 +2016,8 @@ obj_detaxis .fill NOBJ
 obj_atk     .fill NOBJ       ; ticks until it may shoot
 obj_fire    .fill NOBJ       ; ticks of muzzle flash left
 obj_walk    .fill NOBJ       ; counts moves: bits 3-4 are the walk phase
+gun_anim    .fill 1          ; ticks of firing animation left
+gun_step    .fill 1          ; counts player moves, for the bob
 hud_buf     .fill 40
 vis_obj     .fill 8
 vis_dlo     .fill 8
@@ -1981,6 +2070,7 @@ colcode .macro bm
         .endm
 
         .cerror SPRITES_A + NSLOTS * 64 > CODE_COLS, "sprite slots overlap the column code"
+        .cerror SPRITES_B + NSLOTS * 64 > GUN_B, "sprite slots overlap the gun frames"
 
         * = CODE_COLS
 col_a_l #colcode BITMAP_A
@@ -1988,7 +2078,11 @@ col_a_r #colcode BITMAP_A + 160
 col_b_l #colcode BITMAP_B
 col_b_r #colcode BITMAP_B + 160
         .cerror col_a_r - col_a_l != HALF * UNIT + 1, "column code is not UNIT bytes a unit"
-        .cerror * > BITMAP_A, "column code overlaps bitmap A"
+        .cerror * > GUN_A, "column code runs into the gun frames"
+
+        * = GUN_A
+        .include "gun.inc"
+        .cerror * > BITMAP_A, "gun frames overlap bitmap A"
 
         * = ROWT_47
         .include "rowt_47.inc"

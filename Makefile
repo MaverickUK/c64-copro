@@ -7,7 +7,7 @@ VICE ?= x64sc
 
 all: c64/raycast.prg
 
-GEN = c64/tables.inc c64/textures.inc c64/rowt_lo.inc c64/rowt_47.inc c64/high.inc
+GEN = c64/tables.inc c64/textures.inc c64/rowt_lo.inc c64/rowt_47.inc c64/high.inc c64/gun.inc
 
 $(GEN) &: c64/gen_tables.py
 	python3 $< c64/tables.inc
