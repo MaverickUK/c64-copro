@@ -1,0 +1,16 @@
+Ref,Qty,Part,Description,Package,Example part number,Notes
+A1,1,Raspberry Pi Pico 2,RP2350 board: runs core/ and follows the bus with PIO,40-pin module,Raspberry Pi Pico 2 (or Pico 2 H),Fit it in the socket strips below so it can be taken out
+U1-U3,3,74LVC245A,Octal bus transceiver with 5 V tolerant inputs at 3.3 V supply,DIP-20,SN74LVC245AN,U1 address and U2 control (fixed direction); U3 data (both ways). SOIC-20 on a DIP adapter is fine
+U4,1,74AHC00,Quad 2-input NAND,DIP-14,SN74AHC00N,Makes the data buffer enable. 74HC00 also works at 3.3 V (slower: about 15 ns)
+D1,1,1N5817,Schottky diode 1 A 20 V,DO-41,1N5817,C64 +5 V to the Pico's VSYS. Stops USB power flowing back into the C64
+R1-R8,8,33 ohm,Resistor 1/4 W,Axial,,Series resistors between the Pico data pins and U3
+R9,1,10 kohm,Resistor 1/4 W,Axial,,Pull-down on PHI2 at the edge connector
+C1-C4,4,100 nF,Ceramic capacitor 50 V X7R,Radial 2.54 mm,,One across VCC and GND of each logic chip
+C5,1,10 uF,Capacitor 16 V or more,Radial,,+5 V bulk at the edge connector
+C6,1,10 uF,Capacitor 10 V or more,Radial,,+3.3 V bulk
+J1,1,C64 cartridge proto board,PCB with 2x22 edge fingers at 2.54 mm for the C64 expansion port,1.6 mm PCB,,Sold as a C64 cartridge prototype or breakout board. Gold-plated fingers last longer
+,3,DIP-20 socket,IC socket,DIP-20,,For U1-U3
+,1,DIP-14 socket,IC socket,DIP-14,,For U4
+,2,1x20 female header,Socket strip for the Pico,2.54 mm,,
+,1,Wire,30 AWG wire-wrap or 0.2 mm solid hook-up wire,,,About 60 connections; see netlist.md
+,1,Cartridge shell (optional),Case for a C64 cartridge,,,The Pico sticks out above a standard shell; leave it open while prototyping

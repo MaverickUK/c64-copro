@@ -175,6 +175,8 @@ A door sits in the middle of its tile and slides sideways as it opens.
 | `c64/sound.asm` | SID music and effects driver |
 | `c64/particles.asm` | Plasma bolts, particle plotting and restoring |
 | `c64/gen_tables.py` | Builds the lookup tables and textures |
+| `docs/hardware/` | The prototype cartridge: schematic, wiring list, bill of parts |
+| `tools/gen_schematic.py` | Builds the schematic and wiring list from its netlist |
 | `tools/vice_probe.py` | Runs the demo build in headless VICE through the remote monitor, times each frame and takes screenshots |
 
 Character row 24 of both bitmaps is the status bar. It's redrawn into both only when a value changes.
@@ -261,4 +263,4 @@ tools/vice_probe.py /path/to/x64sc c64/raycast-demo.prg c64/raycast-demo.lst /tm
 - **Bigger maps and levels:** 64×64 maps with an object layer.
 - **More from the engine:** more textures, door frames on the walls beside doors, push-walls, a sprite multiplexer for more cyborgs at once.
 - **More effects:** screen shake, exploding barrels.
-- **Real hardware:** RP2350 firmware around `core/`, with PIO following the bus and 74LVC245 level shifters.
+- **Real hardware:** the prototype cartridge (a Pico 2 and 74LVC245 buffers) is designed in [`docs/hardware/`](docs/hardware/README.md), with a schematic and bill of parts. Next are building it and the RP2350 firmware around `core/`.

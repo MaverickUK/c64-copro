@@ -2,6 +2,7 @@
 #
 #   make                 build c64/raycast.prg
 #   make run VICE=...    run it in a VICE built with vice/apply.sh
+#   make schematic       docs/hardware/schematic.svg and netlist.md
 
 VICE ?= x64sc
 
@@ -28,3 +29,8 @@ test:
 	tests/test_core
 
 .PHONY: test
+
+schematic:
+	python3 tools/gen_schematic.py docs/hardware
+
+.PHONY: schematic
