@@ -25,6 +25,8 @@ A first build of the coprocessor from off-the-shelf parts: a Raspberry Pi Pico 2
                                          ├─► U4 74AHC00 ─► /DOE ──┐
                                          └─ R/W ──────────► DIR ──┤
  D0-D7  ◄────────────► U3 74LVC245 ◄─► BD0-BD7 ─ R1-R8 33R ─────► GP0-GP7
+ /IRQ   ◄── Q1 2N3904 (open collector) ◄── R10 ────────────────── GP21
+ /RESET ◄── Q2 2N3904 (open collector) ◄── R12 ────────────────── GP22
  +5V ──── D1 1N5817 ──────────────────────────────────────────────► VSYS
                                          +3V3 ◄────────────────── 3V3(OUT)
 ```
@@ -33,6 +35,7 @@ A first build of the coprocessor from off-the-shelf parts: a Raspberry Pi Pico 2
 - **Address and control in (U1, U2).** These two buffers have fixed direction and are always enabled, so the Pico just sees the bus. Eight address lines are enough: the core needs only A0–A7 and which of /IO1 or /IO2 is low.
 - **Data (U3).** The C64's R/W sets the direction. When the C64 reads, data goes from the Pico to the C64; when it writes, from the C64 to the Pico. U3 is enabled only while PHI2 is high **and** /IO1 or /IO2 is low (`/DOE = NAND(NAND(/IO1, /IO2), PHI2)`). The hardware therefore keeps the cartridge off the bus at every other moment, whatever the firmware does. That includes while the Pico boots, crashes or is being flashed.
 - **R1–R8** sit between the Pico's data pins and U3. If the firmware still has its pins as outputs when U3 turns round for a write, the resistors limit the current until it lets go.
+- **/IRQ and /RESET out (Q1, Q2).** A high on GP21 or GP22 turns on a transistor that pulls the C64's line low, the same way the C64's own chips do. The cartridge can only pull these lines down, never drive them high, so it can't fight the C64's reset circuit or another interrupt source. R11 and R13 hold the transistors off until the firmware takes the pins, so the Pico booting, crashing or being flashed never interrupts or resets the C64. The /IRQ line lets a mode tell the C64 its work is done without the C64 polling the status register. The /RESET line lets the cartridge put the C64 back in a known state, for example after a firmware update. The [mode protocol](../modes.md) controls both.
 - **No ROM.** /GAME and /EXROM are not connected, so the C64 boots normally and only the two I/O pages belong to the cartridge.
 - **Power.** The C64's +5 V feeds VSYS through D1. A Pico 2 takes well under 100 mA, and the logic chips take a few mA more from 3V3(OUT). D1 lets the Pico stay plugged into USB for flashing and debugging while it is in the C64. R9 holds PHI2 low when the C64 is off and the Pico is on USB, so U3 stays disabled and never drives an unpowered C64.
 
@@ -47,7 +50,9 @@ A first build of the coprocessor from off-the-shelf parts: a Raspberry Pi Pico 2
 | GP18 | /IO1 | In | Low for $DE00–$DEFF |
 | GP19 | /IO2 | In | Low for $DF00–$DFFF |
 | GP20 | /RESET | In | Reset the coprocessor's state when the C64 resets |
-| GP21, GP22, GP26–GP28 | — | Spare | For example a future /IRQ output (through an open-drain transistor) or a debug UART |
+| GP21 | IRQ out | Out | High pulls the C64's /IRQ low (through Q1) |
+| GP22 | RESET out | Out | High pulls the C64's /RESET low (through Q2). GP20 sees the reset too: the firmware ignores its own |
+| GP26–GP28 | — | Spare | For example a debug UART |
 | GP25 | LED | Out | On the Pico board |
 
 Turn off the internal pull-downs on the bus pins. The buffers drive every input, and the RP2350's erratum E9 makes inputs with pull-downs enabled unreliable.
@@ -64,7 +69,7 @@ The 6510 figures are from its data sheet. Check them on a scope against your C64
 
 ## Firmware plan
 
-Not written yet. The idea is to wrap `core/` the way `vice/copro_cart.c` does:
+Not written yet. The firmware is a bus handler plus one or more *modes*, which give the registers their meaning. The raycaster in `core/` is the first mode. [docs/modes.md](../modes.md) describes how a C64 program finds the cartridge, lists the modes, switches between them and uploads new ones, all through a management area at $DFF0–$DFFF. The bus handler works the way `vice/copro_cart.c` does:
 
 1. **A PIO state machine follows the bus.** It waits for PHI2 to rise and samples GP8–GP19, ignoring cycles where neither /IO1 nor /IO2 is low. It pushes the 9-bit register number and R/W to core 1.
 2. **Core 1 serves the bus and nothing else.** On a read it puts the byte in the PIO's TX FIFO, and the PIO drives GP0–GP7 and sets them back to inputs when PHI2 falls. On a write the PIO samples the data late in the cycle (see above) and core 1 calls `copro_write()`.
@@ -82,6 +87,7 @@ The tight part is the read: about 350 ns from PHI2 rising to data on the bus. At
 4. Fit the Pico only. Switch on: VSYS should be about 4.7 V and 3V3 about 3.3 V. The C64 should boot to BASIC as normal.
 5. Fit U1–U4. With the C64 at the BASIC prompt, /DOE (U3 pin 19) should stay high except for short pulses when the C64 touches $DE00–$DFFF.
 6. Flash a test firmware that only answers $DE0D with $A5 and $DE0E with 7. `PRINT PEEK(56845)` should print 165.
+7. Test the outputs. A firmware that pulses GP22 high for 10 ms should reset the C64 to the start-up screen. A firmware that holds GP21 high should freeze BASIC, because the KERNAL's interrupt handler never clears the cause; release it and BASIC carries on.
 
 Never plug the cartridge in or out with the C64 switched on.
 

@@ -37,7 +37,7 @@ D = [f"D{i}" for i in range(8)]
 # Expansion port, seen from the front of the C64: top row 1-22, bottom A-Z.
 J1_TOP = [
     (1, "GND", "GND"), (2, "+5V", "+5V"), (3, "+5V", "+5V"),
-    (4, "/IRQ", NC), (5, "R/W", "C64_R/W"), (6, "DOT CLK", NC),
+    (4, "/IRQ", "C64_/IRQ"), (5, "R/W", "C64_R/W"), (6, "DOT CLK", NC),
     (7, "/I/O1", "C64_/IO1"), (8, "/GAME", NC), (9, "/EXROM", NC),
     (10, "/I/O2", "C64_/IO2"), (11, "/ROML", NC), (12, "BA", NC),
     (13, "/DMA", NC),
@@ -67,8 +67,8 @@ PICO_RIGHT = [
     (40, "VBUS", NC), (39, "VSYS", "VSYS"), (38, "GND", "GND"),
     (37, "3V3_EN", NC), (36, "3V3(OUT)", "+3V3"), (35, "ADC_VREF", NC),
     (34, "GP28", NC), (33, "GND", "GND"), (32, "GP27", NC),
-    (31, "GP26", NC), (30, "RUN", NC), (29, "GP22", NC), (28, "GND", "GND"),
-    (27, "GP21", NC), (26, "GP20", "/RESET"), (25, "GP19", "/IO2"),
+    (31, "GP26", NC), (30, "RUN", NC), (29, "GP22", "RST_OUT"), (28, "GND", "GND"),
+    (27, "GP21", "IRQ_OUT"), (26, "GP20", "/RESET"), (25, "GP19", "/IO2"),
     (24, "GP18", "/IO1"), (23, "GND", "GND"), (22, "GP17", "R/W"),
     (21, "GP16", "PHI2"),
 ]
@@ -95,6 +95,13 @@ BOXES = [
      [(14, "VCC", "+3V3"), (13, "4B", "GND"), (12, "4A", "GND"),
       (11, "4Y", NC), (10, "3B", "GND"), (9, "3A", "GND"), (8, "3Y", NC)],
      "IOSEL = /IO1 NAND /IO2. /DOE = IOSEL NAND PHI2."),
+    ("Q1", "2N3904", 330, 790, 70,
+     [(2, "B", "Q1_B"), (1, "E", "GND")], [(3, "C", "C64_/IRQ")],
+     "/IRQ out: GP21 high pulls the C64's /IRQ low. Open collector, "
+     "so it only ever pulls down."),
+    ("Q2", "2N3904", 330, 955, 70,
+     [(2, "B", "Q2_B"), (1, "E", "GND")], [(3, "C", "C64_/RESET")],
+     "/RESET out: GP22 high resets the C64. GP20 sees it too."),
     ("A1", "Raspberry Pi Pico 2", 1310, 110, 120, PICO_LEFT, PICO_RIGHT,
      "Pins as on the board, USB at the top. Powered from the C64 "
      "through D1; USB can stay plugged in."),
@@ -108,7 +115,11 @@ TWO = (
     + [("R9", "R", "10k", 1010, 490, "C64_PHI2", "GND"),
        ("D1", "D", "1N5817", 1010, 580, "+5V", "VSYS"),
        ("C5", "C", "10u", 1010, 640, "+5V", "GND"),
-       ("C6", "C", "10u", 1010, 700, "+3V3", "GND")]
+       ("C6", "C", "10u", 1010, 700, "+3V3", "GND"),
+       ("R10", "R", "4k7", 110, 800, "IRQ_OUT", "Q1_B"),
+       ("R11", "R", "10k", 110, 836, "Q1_B", "GND"),
+       ("R12", "R", "4k7", 110, 965, "RST_OUT", "Q2_B"),
+       ("R13", "R", "10k", 110, 1001, "Q2_B", "GND")]
     + [(f"C{i + 1}", "C", "100n", 1310, 720 + 40 * i, "+3V3", "GND")
        for i in range(4)]
 )
@@ -117,6 +128,7 @@ TWO_NOTES = {
           "so a brief bus fight can't hurt either side.",
     "R9": "Holds PHI2 low when the C64 is off and the Pico runs from USB.",
     "C1": "C1-C4: one beside each of U1-U4.",
+    "R11": "R11, R13 keep Q1 and Q2 off while the Pico boots or is flashed.",
 }
 
 # ---------------------------------------------------------------- checks
@@ -282,6 +294,8 @@ def render():
             svg.wrap(x - 20, y + 4 * 40 - 6, note, 40)
         elif ref == "R1":
             svg.wrap(x - 20, y + 8 * 36 - 10, note, 40)
+        elif ref == "R11":
+            svg.wrap(x - 20, y + 4 * 40 + 46, note, 40)
         else:
             svg.wrap(x - 20, y + 22, note, 40)
     svg.add("</svg>")

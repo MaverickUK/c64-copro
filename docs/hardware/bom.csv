@@ -5,6 +5,9 @@ U4,1,74AHC00,Quad 2-input NAND,DIP-14,SN74AHC00N,Makes the data buffer enable. 7
 D1,1,1N5817,Schottky diode 1 A 20 V,DO-41,1N5817,C64 +5 V to the Pico's VSYS. Stops USB power flowing back into the C64
 R1-R8,8,33 ohm,Resistor 1/4 W,Axial,,Series resistors between the Pico data pins and U3
 R9,1,10 kohm,Resistor 1/4 W,Axial,,Pull-down on PHI2 at the edge connector
+Q1-Q2,2,2N3904,NPN transistor,TO-92,2N3904,Open-collector outputs: Q1 pulls /IRQ low and Q2 pulls /RESET low. Pins E-B-C with the flat side facing you
+R10 R12,2,4.7 kohm,Resistor 1/4 W,Axial,,Base resistors for Q1 and Q2
+R11 R13,2,10 kohm,Resistor 1/4 W,Axial,,Base pull-downs: keep Q1 and Q2 off while the Pico boots or is flashed
 C1-C4,4,100 nF,Ceramic capacitor 50 V X7R,Radial 2.54 mm,,One across VCC and GND of each logic chip
 C5,1,10 uF,Capacitor 16 V or more,Radial,,+5 V bulk at the edge connector
 C6,1,10 uF,Capacitor 10 V or more,Radial,,+3.3 V bulk
